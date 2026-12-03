@@ -1,4 +1,4 @@
-import { gravarTokenGmail, lerTokenGmail, lerUsuario, tokenGmailExpira, type UsuarioGoogle } from "./sessao";
+import { contextoDaSessao, sessaoAindaAtual, gravarTokenGmail, lerTokenGmail, lerUsuario, tokenGmailExpira, type UsuarioGoogle } from "./sessao";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 const ESCOPO = "openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send";
@@ -70,25 +70,10 @@ function carregarScript(): Promise<void> {
   });
 }
 
-let cliente: TokenClient | null = null;
-let aoToken: (resp: TokenResp) => void = () => {};
-let aoErro: (erro: ErroGoogle) => void = () => {};
-
 async function clientePronto() {
   if (!CLIENT_ID) return null;
   await carregarScript();
-  const oauth = googleOAuth();
-  if (!oauth) return null;
-  if (!cliente) {
-    cliente = oauth.initTokenClient({
-      client_id: CLIENT_ID,
-      scope: ESCOPO,
-      include_granted_scopes: true,
-      callback: (resp) => aoToken(resp),
-      error_callback: (erro) => aoErro(erro),
-    });
-  }
-  return cliente;
+  return googleOAuth();
 }
 
 export function prepararLoginGoogle() {
@@ -97,19 +82,24 @@ export function prepararLoginGoogle() {
   });
 }
 
-export function pedirTokenGmail(prompt?: "consent" | "none"): Promise<TokenResp> {
-  if (!cliente) return Promise.reject(new Error("O login do Google ainda não está disponível."));
+export function pedirTokenGmail(prompt?: "consent" | "none" | "select_account"): Promise<TokenResp> {
+  const oauth = googleOAuth();
+  if (!oauth || !CLIENT_ID) return Promise.reject(new Error("O login do Google ainda não está disponível."));
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => resolve({ error: "timeout" }), 120000);
     const concluir = (resp: TokenResp) => {
       window.clearTimeout(timer);
       resolve(resp);
     };
-    aoToken = concluir;
-    aoErro = (erro) => concluir({ error: erro.type || erro.message || "popup_closed" });
     try {
-      if (prompt) cliente?.requestAccessToken({ prompt });
-      else cliente?.requestAccessToken();
+      const cliente = oauth.initTokenClient({
+        client_id: CLIENT_ID,
+        scope: ESCOPO,
+        include_granted_scopes: true,
+        callback: concluir,
+        error_callback: (erro) => concluir({ error: erro.type || erro.message || "popup_closed" }),
+      });
+      cliente.requestAccessToken(prompt ? { prompt } : undefined);
     } catch (erro) {
       window.clearTimeout(timer);
       reject(erro instanceof Error ? erro : new Error("Falha ao falar com o Google."));
@@ -117,21 +107,27 @@ export function pedirTokenGmail(prompt?: "consent" | "none"): Promise<TokenResp>
   });
 }
 
-let renovacao: Promise<string> | null = null;
+let renovacao: { contexto: ReturnType<typeof contextoDaSessao>; promessa: Promise<string> } | null = null;
 let avisoRenovacao = 0;
 
 function agendarRenovacao(expiraEm: number) {
   window.clearTimeout(avisoRenovacao);
+  const contexto = contextoDaSessao();
   const espera = Math.max(60_000, expiraEm - Date.now() - 5 * 60_000);
   avisoRenovacao = window.setTimeout(() => {
-    void renovarTokenGmail(true);
+    if (sessaoAindaAtual(contexto)) void renovarTokenGmail(true).catch(() => undefined);
   }, espera);
 }
 
 async function renovarEmSilencio() {
+  const contexto = contextoDaSessao();
+  if (!contexto.email) return "";
   await prepararLoginGoogle();
   const resp = await pedirTokenGmail("none");
-  if (!resp.access_token) return lerTokenGmail();
+  if (!sessaoAindaAtual(contexto)) return "";
+  if (!resp.access_token || !await tokenDaConta(resp.access_token,contexto)) {
+    return sessaoAindaAtual(contexto) && tokenGmailExpira() > Date.now() ? lerTokenGmail() : "";
+  }
   const segundos = Number(resp.expires_in) || 3600;
   const expiraEm = Date.now() + segundos * 1000;
   gravarTokenGmail(resp.access_token, expiraEm);
@@ -148,12 +144,13 @@ export function renovarTokenGmail(forcar = false): Promise<string> {
     else if (expira > 0) agendarRenovacao(expira);
     return Promise.resolve(atual);
   }
-  if (!renovacao) {
-    renovacao = renovarEmSilencio().finally(() => {
-      renovacao = null;
+  if (!renovacao || !sessaoAindaAtual(renovacao.contexto)) {
+    const promessa = renovarEmSilencio().finally(() => {
+      if (renovacao?.promessa === promessa) renovacao = null;
     });
+    renovacao = { contexto: contextoDaSessao(), promessa };
   }
-  return renovacao.then((token) => {
+  return renovacao.promessa.then((token) => {
     if (token) return token;
     throw new Error("GMAIL_SEM_ACESSO");
   });
@@ -161,6 +158,16 @@ export function renovarTokenGmail(forcar = false): Promise<string> {
 
 export function tentarLoginAutomatico(): Promise<UsuarioGoogle | null> {
   return Promise.resolve(lerUsuario());
+}
+
+async function tokenDaConta(token: string, contexto: ReturnType<typeof contextoDaSessao>) {
+  if (!sessaoAindaAtual(contexto)) return false;
+  const resp = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(8000),
+  });
+  const dados = await resp.json().catch(() => null);
+  return resp.ok && sessaoAindaAtual(contexto) && String(dados?.email || "").trim().toLowerCase() === contexto.email;
 }
 
 async function tokenEnvia(acesso: string) {
@@ -171,15 +178,17 @@ async function tokenEnvia(acesso: string) {
 }
 
 export async function garantirEnvioGmail(): Promise<string> {
+  const contexto = contextoDaSessao();
+  if (!contexto.email) throw new Error("GMAIL_SEM_ENVIO");
   await prepararLoginGoogle();
   const atual = lerTokenGmail();
-  if (atual && (await tokenEnvia(atual))) return atual;
+  if (atual && await tokenEnvia(atual) && await tokenDaConta(atual,contexto)) return atual;
   const resp = await pedirTokenGmail("consent");
-  if (!resp.access_token) throw new Error("GMAIL_SEM_ENVIO");
+  if (!resp.access_token || !(await tokenDaConta(resp.access_token,contexto))) throw new Error("Selecione a mesma conta usada para entrar no Maicon.");
+  if (!(await tokenEnvia(resp.access_token)) || !sessaoAindaAtual(contexto)) throw new Error("GMAIL_SEM_ENVIO");
   const segundos = Number(resp.expires_in) || 3600;
   const expiraEm = Date.now() + segundos * 1000;
   gravarTokenGmail(resp.access_token, expiraEm);
   agendarRenovacao(expiraEm);
-  if (!(await tokenEnvia(resp.access_token))) throw new Error("GMAIL_SEM_ENVIO");
   return resp.access_token;
 }

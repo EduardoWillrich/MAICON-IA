@@ -1,5 +1,8 @@
 import { emailsAdmin } from "./env.js";
 import { abrirSqlite } from "./sqlite.js";
+import { SETORES_PROCESSOS } from "./acessoProcessos.js";
+import { acessoEfetivoIa,nivelIaDe } from "./niveisIa.js";
+import { ajustesDaInteligencia } from "./acessoInteligencia.js";
 
 const db = abrirSqlite("conversas.sqlite");
 db.exec(`
@@ -18,6 +21,16 @@ db.exec(`
     visto TEXT NOT NULL DEFAULT ''
   );
 `);
+if (!db.prepare("PRAGMA table_info(acessos)").all().some(coluna=>coluna.name==="escopo_processos")) {
+  db.exec("ALTER TABLE acessos ADD COLUMN escopo_processos TEXT NOT NULL DEFAULT 'auto'");
+}
+if (!db.prepare("PRAGMA table_info(acessos)").all().some(coluna=>coluna.name==="ver_inteligencia")) {
+  db.exec("ALTER TABLE acessos ADD COLUMN ver_inteligencia INTEGER NOT NULL DEFAULT 1");
+}
+const colunasIa = new Set(db.prepare("PRAGMA table_info(acessos)").all().map(coluna=>coluna.name));
+if (!colunasIa.has("nivel_ia")) db.exec("ALTER TABLE acessos ADD COLUMN nivel_ia TEXT NOT NULL DEFAULT 'personalizado'");
+if (!colunasIa.has("ver_chat")) db.exec("ALTER TABLE acessos ADD COLUMN ver_chat INTEGER NOT NULL DEFAULT 1");
+if (!colunasIa.has("ajustes_inteligencia")) db.exec("ALTER TABLE acessos ADD COLUMN ajustes_inteligencia TEXT NOT NULL DEFAULT '{}'");
 try {
   db.exec("ALTER TABLE acessos ADD COLUMN removida INTEGER NOT NULL DEFAULT 0");
 } catch {
@@ -139,9 +152,12 @@ function contaReal(email) {
 
 const PADRAO = {
   papel: "usuario",
+  nivelIa: "personalizado",
+  verChat: true,
   verLog: false,
   verMemoria: false,
   verPendencias: true,
+  verInteligencia: true,
   verConsulta: false,
   fazerLog: false,
   fazerMemoria: false,
@@ -150,11 +166,17 @@ const PADRAO = {
   fazerExcel: false,
   setorManual: "auto",
   modalidadeManual: "auto",
+  escopoProcessos: "auto",
+  ajustesInteligencia: {},
 };
+
+function escopoDeProcessos(valor) {
+  return valor === "vinculados" || valor === "amplo" ? valor : "auto";
+}
 
 function setorManualDe(linha) {
   const valor = String(linha?.setor ?? "auto");
-  return ["inside", "comercial", "operacional", "documental", "financeiro", "gerencia"].includes(valor) ? valor : "auto";
+  return SETORES_PROCESSOS.includes(valor) ? valor : "auto";
 }
 
 function modalidadeManualDe(linha) {
@@ -163,16 +185,27 @@ function modalidadeManualDe(linha) {
   return ["IA", "EA", "IM", "EM"].includes(valor) ? valor : "auto";
 }
 
-function linhaParaPermissao(linha, email) {
+function ajustesInteligenciaDaLinha(linha) {
+  try {
+    return ajustesDaInteligencia(JSON.parse(linha.ajustes_inteligencia));
+  } catch {
+    return {};
+  }
+}
+
+function linhaParaPermissao(linha, email, configuracao=false) {
   const adminFixo = adminsDoAmbiente().includes(email);
   if (linha?.removida && !adminFixo) {
     return {
       papel: "usuario",
       adminFixo: false,
       removida: true,
+      nivelIa: "bloqueado",
+      verChat: false,
       verLog: false,
       verMemoria: false,
       verPendencias: false,
+      verInteligencia: false,
       verConsulta: false,
       fazerLog: false,
       fazerMemoria: false,
@@ -181,15 +214,19 @@ function linhaParaPermissao(linha, email) {
       fazerExcel: false,
       setorManual: "auto",
       modalidadeManual: "auto",
+      escopoProcessos: "auto",
     };
   }
   const admin = adminFixo || linha?.papel === "admin";
   const base = linha
     ? {
         papel: admin ? "admin" : "usuario",
+        nivelIa: nivelIaDe(linha.nivel_ia),
+        verChat: Boolean(linha.ver_chat),
         verLog: Boolean(linha.ver_log),
         verMemoria: Boolean(linha.ver_memoria),
         verPendencias: Boolean(linha.ver_pendencias),
+        verInteligencia: Boolean(linha.ver_inteligencia),
         verConsulta: Boolean(linha.ver_consulta),
         fazerLog: Boolean(linha.fazer_log),
         fazerMemoria: Boolean(linha.fazer_memoria),
@@ -198,15 +235,21 @@ function linhaParaPermissao(linha, email) {
         fazerExcel: Boolean(linha.fazer_excel),
         setorManual: setorManualDe(linha),
         modalidadeManual: modalidadeManualDe(linha),
+        escopoProcessos: escopoDeProcessos(linha.escopo_processos),
+        ajustesInteligencia: ajustesInteligenciaDaLinha(linha),
       }
     : { ...PADRAO };
   if (admin) {
+    if (configuracao && !adminFixo) return {...base,adminFixo,removida:false};
     return {
       papel: "admin",
       adminFixo,
+      nivelIa: "administrador",
+      verChat: true,
       verLog: true,
       verMemoria: true,
       verPendencias: true,
+      verInteligencia: true,
       verConsulta: true,
       fazerLog: true,
       fazerMemoria: true,
@@ -215,6 +258,8 @@ function linhaParaPermissao(linha, email) {
       fazerExcel: Boolean(linha?.fazer_excel),
       setorManual: setorManualDe(linha),
       modalidadeManual: modalidadeManualDe(linha),
+      escopoProcessos: "auto",
+      ajustesInteligencia: adminFixo ? {} : base.ajustesInteligencia,
       removida: false,
     };
   }
@@ -231,7 +276,7 @@ export function permissaoDe(email) {
     }
   }
   const linha = db.prepare("SELECT * FROM acessos WHERE email = ?").get(conta);
-  return linhaParaPermissao(linha, conta);
+  return acessoEfetivoIa(linhaParaPermissao(linha, conta));
 }
 
 const VISTO_MS = 10 * 60 * 1000;
@@ -307,42 +352,59 @@ export function listarContas() {
     .sort()
     .map((email) => {
       const linha = salvas.find((item) => item.email === email);
-      return { email, nome: linha?.nome || "", foto: urlFotoGoogle(linha?.foto), ...linhaParaPermissao(linha, email) };
+      return { email, nome: linha?.nome || "", foto: urlFotoGoogle(linha?.foto), ...linhaParaPermissao(linha, email, true) };
     });
 }
 
 export function salvarConta(email, dados) {
   const conta = contaDe(email);
-  if (!conta) throw new Error("E-mail inválido.");
+  if (!contaReal(conta)) throw new Error("E-mail inválido.");
+  const ajustes = dados.ajustesInteligencia;
+  if (ajustes !== undefined && (!ajustes || typeof ajustes !== "object" || Array.isArray(ajustes))) {
+    throw new Error("Ajustes de ferramentas da Inteligência inválidos.");
+  }
   if (adminsDoAmbiente().includes(conta)) {
     registrarConta(conta, dados.nome || "");
-    db.prepare("UPDATE acessos SET fazer_excel = ? WHERE email = ?").run(dados.fazerExcel ? 1 : 0, conta);
+    const flag = valor => typeof valor === "boolean" ? Number(valor) : null;
+    db.prepare("UPDATE acessos SET fazer_excel = COALESCE(?, fazer_excel) WHERE email = ?")
+      .run(flag(dados.fazerExcel), conta);
     return listarContas();
   }
   registrarConta(conta, dados.nome || "");
-  const admin = dados.papel === "admin";
-  const flag = (nome, padrao) => (admin ? 1 : dados[nome] ? 1 : padrao ? 1 : 0);
+  const atual = linhaParaPermissao(db.prepare("SELECT * FROM acessos WHERE email=?").get(conta),conta,true);
+  const papel = dados.papel == null ? atual.papel : dados.papel === "admin" ? "admin" : "usuario";
+  const flag = nome => Number(typeof dados[nome] === "boolean" ? dados[nome] : Boolean(atual[nome]));
   db.prepare(
     `UPDATE acessos SET
       papel = ?,
       ver_log = ?, ver_memoria = ?, ver_pendencias = ?, ver_consulta = ?,
       fazer_log = ?, fazer_memoria = ?, fazer_sql = ?, fazer_relatorio = ?, fazer_excel = ?,
       setor = ?,
-      modalidade = ?
+      modalidade = ?,
+      escopo_processos = COALESCE(?, escopo_processos),
+      ver_inteligencia = COALESCE(?, ver_inteligencia),
+      nivel_ia = COALESCE(?, nivel_ia),
+      ver_chat = COALESCE(?, ver_chat),
+      ajustes_inteligencia = COALESCE(?, ajustes_inteligencia)
      WHERE email = ?`,
   ).run(
-    admin ? "admin" : "usuario",
+    papel,
     flag("verLog"),
     flag("verMemoria"),
-    admin ? 1 : dados.verPendencias === false ? 0 : 1,
+    flag("verPendencias"),
     flag("verConsulta"),
     flag("fazerLog"),
     flag("fazerMemoria"),
     flag("fazerSql"),
-    admin ? 1 : dados.fazerRelatorio === false ? 0 : 1,
-    dados.fazerExcel ? 1 : 0,
-    ["inside", "comercial", "operacional", "documental", "financeiro", "gerencia"].includes(dados.setorManual) ? dados.setorManual : "auto",
-    modalidadeManualDe({ modalidade: dados.modalidadeManual }),
+    flag("fazerRelatorio"),
+    flag("fazerExcel"),
+    setorManualDe({setor:dados.setorManual??atual.setorManual}),
+    modalidadeManualDe({ modalidade: dados.modalidadeManual??atual.modalidadeManual }),
+    dados.escopoProcessos == null ? null : escopoDeProcessos(dados.escopoProcessos),
+    typeof dados.verInteligencia === "boolean" ? Number(dados.verInteligencia) : null,
+    dados.nivelIa == null ? null : nivelIaDe(dados.nivelIa),
+    typeof dados.verChat === "boolean" ? Number(dados.verChat) : null,
+    ajustes === undefined ? null : JSON.stringify(ajustesDaInteligencia(ajustes)),
     conta,
   );
   return listarContas();

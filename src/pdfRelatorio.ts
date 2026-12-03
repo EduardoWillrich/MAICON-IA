@@ -1,4 +1,5 @@
 import type { PDFFont } from "pdf-lib";
+import { bytesDoPdfConline, type ImpressaoProcesso } from "./pdfConline.ts";
 
 type PdfLib = typeof import("pdf-lib");
 let pdfLib: PdfLib;
@@ -84,7 +85,8 @@ function textoPdf(valor: string): string {
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\u2026/g, "...")
     .replace(/\u2192/g, "->")
-    .replace(/[^\n\r\t\u0020-\u00ff]/g, "");
+    .replace(/\t/g, " ")
+    .replace(/[^\n\r\u0020-\u00ff]/g, "");
 }
 
 const NOMES_COLUNA: Record<string, string> = {
@@ -272,6 +274,9 @@ export function relatorioGrande(secoes: SecaoRelatorio[]): boolean {
 }
 
 function quebrar(texto: string, fonte: PDFFont, tamanho: number, largura: number): string[] {
+  if (/[\r\n]/.test(texto)) {
+    return texto.split(/\r\n|\r|\n/).flatMap(linha => quebrar(linha, fonte, tamanho, largura));
+  }
   const palavras = textoPdf(texto).split(" ").flatMap((palavra) => {
     if (fonte.widthOfTextAtSize(palavra, tamanho) <= largura) return [palavra];
     const pedacos: string[] = [];
@@ -364,7 +369,12 @@ async function bytesDaMarca(): Promise<Uint8Array> {
   }
 }
 
-export async function bytesDoPdf(relatorioOriginal: RelatorioChat, resumo: string): Promise<Uint8Array> {
+export async function bytesDoPdf(
+  relatorioOriginal: RelatorioChat,
+  resumo: string,
+  impressao?: ImpressaoProcesso,
+): Promise<Uint8Array> {
+  if (impressao) return bytesDoPdfConline(relatorioOriginal, impressao);
   pdfLib ??= await import("pdf-lib");
   const { PDFDocument, StandardFonts } = pdfLib;
   const relatorio = relatorioComDetalhe(relatorioOriginal);
@@ -395,6 +405,7 @@ export async function bytesDoPdf(relatorioOriginal: RelatorioChat, resumo: strin
   const negrito = await doc.embedFont(StandardFonts.HelveticaBold);
   const marcaFundo = await doc.embedPng(await bytesDaMarca());
   const agora = new Date().toLocaleString("pt-BR");
+  const marcaDocumento = "MAICON AI";
   const totalRegistros = relatorio.secoes.reduce((n, secao) => n + secao.linhas.length, 0);
   const larguraUtil = LARGURA - MARGEM * 2;
   const titulo = tituloLimpo(relatorio.titulo || "Consulta");
@@ -417,8 +428,8 @@ export async function bytesDoPdf(relatorioOriginal: RelatorioChat, resumo: strin
         height: alturaMarca,
         opacity: tema.num("marca-opacidade", 0.42),
       });
-      desenharEspacado(pagina, "MAICON AI", MARGEM, ALTURA - 28, marcaTamanho, negrito, ROSA, marcaEspaco);
-      const marcaLargura = larguraEspacada("MAICON AI", negrito, marcaTamanho, marcaEspaco);
+      desenharEspacado(pagina, marcaDocumento, MARGEM, ALTURA - 28, marcaTamanho, negrito, ROSA, marcaEspaco);
+      const marcaLargura = larguraEspacada(marcaDocumento, negrito, marcaTamanho, marcaEspaco);
       pagina.drawLine({
         start: { x: MARGEM, y: ALTURA - 34 },
         end: { x: MARGEM + marcaLargura, y: ALTURA - 34 },
@@ -452,7 +463,7 @@ export async function bytesDoPdf(relatorioOriginal: RelatorioChat, resumo: strin
       primeira = false;
       return;
     }
-    desenharEspacado(pagina, "MAICON AI", MARGEM, ALTURA - 26, 7, negrito, VINHO, 1.4);
+    desenharEspacado(pagina, marcaDocumento, MARGEM, ALTURA - 26, 7, negrito, VINHO, 1.4);
     const curto = quebrar(titulo, regular, 8, larguraUtil * 0.6)[0];
     const larguraCurto = regular.widthOfTextAtSize(textoPdf(curto), 8);
     pagina.drawText(textoPdf(curto), { x: LARGURA - MARGEM - larguraCurto, y: ALTURA - 26, size: 8, font: regular, color: CINZA });
@@ -534,11 +545,15 @@ export async function bytesDoPdf(relatorioOriginal: RelatorioChat, resumo: strin
       const fixa = secao.colunas.map((coluna, i) => numerica[i] || pareceData(coluna, amostra[0]?.[i] ?? ""));
       const pisos = secao.colunas.map(
         (coluna) =>
-          Math.max(...coluna.toUpperCase().split(" ").map((p) => larguraEspacada(textoPdf(p), negrito, cabecaTamanho, cabecaEspaco))) + respiro,
+          Math.max(...coluna.toUpperCase().split(" ")
+            .map(p => larguraEspacada(textoPdf(p), negrito, cabecaTamanho, cabecaEspaco))) + respiro,
       );
       const desejadas = secao.colunas.map((_, i) => {
         const palavraCabeca = pisos[i] - respiro;
-        const medidas = amostra.map((linha) => regular.widthOfTextAtSize(textoPdf(linha[i] || "-"), textoTamanho)).sort((a, b) => a - b);
+        const medidas = amostra.map((linha) => {
+          const partes = textoPdf(linha[i] || "-").split(/\r\n|\r|\n/);
+          return partes.reduce((maior, parte) => Math.max(maior, regular.widthOfTextAtSize(parte, textoTamanho)), 0);
+        }).sort((a, b) => a - b);
         const tipica = fixa[i] ? (medidas[medidas.length - 1] ?? 0) : (medidas[Math.floor(medidas.length * 0.85)] ?? 0);
         return Math.max(minimo, Math.min(tema.num("coluna-maxima", 240), Math.max(palavraCabeca, tipica) + respiro));
       });
@@ -676,7 +691,7 @@ export async function bytesDoPdf(relatorioOriginal: RelatorioChat, resumo: strin
     const marca = `Página ${i + 1} de ${paginas.length}`;
     item.drawRectangle({ x: MARGEM, y: 32, width: larguraUtil, height: 0.6, color: LINHA });
     const rodape = tema.num("rodape", 8);
-    desenharEspacado(item, "MAICON AI", MARGEM, 16, rodape, negrito, CINZA, tema.num("rodape-espaco", 1.5));
+    desenharEspacado(item, marcaDocumento, MARGEM, 16, rodape, negrito, CINZA, tema.num("rodape-espaco", 1.5));
     const emitido = textoPdf(`Emitido em ${agora.slice(0, 17).replace(",", "")}`);
     item.drawText(emitido, { x: (LARGURA - regular.widthOfTextAtSize(emitido, rodape - 1)) / 2, y: 16, size: rodape - 1, font: regular, color: CINZA });
     item.drawText(marca, { x: LARGURA - MARGEM - negrito.widthOfTextAtSize(marca, rodape), y: 16, size: rodape, font: negrito, color: VERMELHO });

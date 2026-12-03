@@ -5,10 +5,13 @@ import { nomeDe, pessoasPorLogin } from "./pessoas.js";
 import { parseCamposXml } from "./query.js";
 import { perfilDaConta } from "./setor.js";
 import { PROCESSO_REAL } from "./datasPedido.js";
+import { listarProcessosWeb } from "./porte/processo.js";
+import { consultarPricing } from "./porte/comercial.js";
+import { vinculoDoProcesso } from "./acessoProcessos.js";
 
-export async function painelDoUsuario(pool, email, nome, admin = false) {
+export async function painelDoUsuario(pool, email, nome, admin = false, escopo) {
   const conta = String(email ?? "").trim().toLowerCase();
-  const pessoa = await pessoaDaConta(pool, conta);
+  const pessoa = escopo ? {IdPessoa:escopo.pessoa,Nome:nome} : await pessoaDaConta(pool, conta);
 
   if (!pessoa) {
     return { encontrado: false, nome: nome || conta };
@@ -19,7 +22,7 @@ export async function painelDoUsuario(pool, email, nome, admin = false) {
     ? ""
     : `AND (Lhs.Numero_Processo IS NULL OR (${PROCESSO_REAL}))`;
   const atividades = (
-    await pool.request().input("id", sql.Int, id).query(`
+    await pool.request().input("id", sql.Int, id).input("modalProcessos",sql.VarChar(8),escopo?.modalidade?`${escopo.modalidade}%`:"%").query(`
       SELECT TOP 200
         Tar.Codigo AS Codigo,
         Tar.Descricao AS Atividade,
@@ -44,6 +47,7 @@ export async function painelDoUsuario(pool, email, nome, admin = false) {
           )
         )
         ${semTeste}
+        ${escopo ? "AND (Lhs.Numero_Processo IS NULL OR Lhs.Numero_Processo LIKE @modalProcessos)" : ""}
       ORDER BY
         CASE
           WHEN Ati.Previsao_Termino >= CAST(GETDATE() AS date) THEN 0
@@ -108,10 +112,13 @@ async function localizarPessoa(pool, email) {
   return pessoaDaConta(pool, email);
 }
 
-async function pendenciasDaPessoa(pool, email, nome) {
-  const pessoa = await localizarPessoa(pool, email, nome);
+async function pendenciasDaPessoa(pool, email, nome, escopo) {
+  const pessoa = escopo ? {IdPessoa:escopo.pessoa,Nome:nome} : await localizarPessoa(pool, email, nome);
   if (!pessoa) return { encontrado: false, atrasadas: 0, hoje: 0, semana: 0, itens: [] };
   const id = Number(pessoa.IdPessoa);
+  const modalidade=modalidadeSql(escopo?.modalidade);
+  const processoPermitido=escopo ? `AND (NOT EXISTS (SELECT 1 FROM mov_Logistica_House H WHERE H.IdProjeto_Atividade=Ati.IdProjeto_Atividade)
+    OR EXISTS (SELECT 1 FROM mov_Logistica_House Lhs WHERE Lhs.IdProjeto_Atividade=Ati.IdProjeto_Atividade AND ${PROCESSO_REAL} ${modalidade}))` : "";
   const totais = await pool.request().input("id", sql.Int, id).query(`
     SELECT
       SUM(CASE WHEN CAST(Ati.Previsao_Termino AS date) < CAST(GETDATE() AS date) THEN 1 ELSE 0 END) AS Atrasadas,
@@ -122,7 +129,7 @@ async function pendenciasDaPessoa(pool, email, nome) {
     WHERE Ati.IdResponsavel = @id
       AND Ati.Data_Termino IS NULL
       AND Ati.Situacao NOT IN (4, 6)
-      AND Ati.Previsao_Termino IS NOT NULL`);
+      AND Ati.Previsao_Termino IS NOT NULL ${processoPermitido}`);
   const itens = await pool.request().input("id", sql.Int, id).query(`
     SELECT TOP 6
       Tar.Descricao AS Atividade,
@@ -141,6 +148,7 @@ async function pendenciasDaPessoa(pool, email, nome) {
       AND Ati.Situacao NOT IN (4, 6)
       AND Ati.Previsao_Termino IS NOT NULL
       AND CAST(Ati.Previsao_Termino AS date) < DATEADD(day, 8, CAST(GETDATE() AS date))
+      ${escopo ? `AND (Lhs.Numero_Processo IS NULL OR (${PROCESSO_REAL} ${modalidade}))` : ""}
     ORDER BY Ati.Previsao_Termino`);
   const casa = totais.recordset[0] ?? {};
   return {
@@ -763,8 +771,8 @@ function modalidadeSql(modalidade) {
   return ["IA", "EA", "IM", "EM"].includes(modalidade) ? `AND Lhs.Numero_Processo LIKE '${modalidade}%'` : "";
 }
 
-async function contar(pool, comando) {
-  const r = await pool.request().query(comando);
+async function contar(pool, comando, pedido=pool.request()) {
+  const r = await pedido.query(comando);
   return Number(r.recordset[0]?.Total ?? r.recordset[0]?.Qtd ?? 0) || 0;
 }
 
@@ -1002,9 +1010,15 @@ async function telaDocumental(pool) {
   };
 }
 
-async function telaOperacional(pool, email, nome, modalidade) {
+async function telaOperacional(pool, email, nome, modalidade, escopo) {
   const filtro = modalidadeSql(modalidade);
-  const ondeAberto = `Lhs.Data_Fechamento_Processo IS NULL AND ${PROCESSO_REAL} AND Lhs.Data_Abertura_Processo >= DATEADD(month, -6, CAST(GETDATE() AS date)) ${filtro}`;
+  const vinculo=escopo ? `AND ${vinculoDoProcesso("Lhs")}` : "";
+  const pedido=()=>{
+    const r=pool.request();
+    if (escopo) r.input("pessoa",sql.Int,escopo.pessoa);
+    return r;
+  };
+  const ondeAberto = `Lhs.Data_Fechamento_Processo IS NULL AND ${PROCESSO_REAL} AND Lhs.Data_Abertura_Processo >= DATEADD(month, -6, CAST(GETDATE() AS date)) ${filtro} ${vinculo}`;
   const ondePrazo = `(
     (Lms.Data_Embarque IS NULL AND Lms.Data_Previsao_Embarque IS NOT NULL AND Lms.Data_Previsao_Embarque < DATEADD(day, 7, CAST(GETDATE() AS date)))
     OR (Lms.Data_Desembarque IS NULL AND Lms.Data_Previsao_Desembarque IS NOT NULL AND Lms.Data_Previsao_Desembarque < DATEADD(day, 7, CAST(GETDATE() AS date)))
@@ -1021,33 +1035,34 @@ async function telaOperacional(pool, email, nome, modalidade) {
         LEFT JOIN mov_Logistica_Master Lms ON Lms.IdLogistica_Master = Lhs.IdLogistica_Master
         LEFT JOIN cad_Pessoa Cli ON Cli.IdPessoa = Lhs.IdCliente
         WHERE ${PROCESSO_REAL}
+          ${vinculo}
           AND Lhs.Numero_Processo LIKE '${modal}%'
           AND CAST(${coluna} AS date) = CAST(GETDATE() AS date)`;
     })
     .join(" UNION ALL ");
   const [prazosQtd, paradosQtd, pendencias, prazos, parados, movimento] = await Promise.all([
-    contar(pool, `SELECT COUNT(*) AS Total FROM mov_Logistica_House Lhs LEFT JOIN mov_Logistica_Master Lms ON Lms.IdLogistica_Master = Lhs.IdLogistica_Master WHERE ${ondeAberto} AND ${ondePrazo}`),
+    contar(pool, `SELECT COUNT(*) AS Total FROM mov_Logistica_House Lhs LEFT JOIN mov_Logistica_Master Lms ON Lms.IdLogistica_Master = Lhs.IdLogistica_Master WHERE ${ondeAberto} AND ${ondePrazo}`,pedido()),
     contar(pool, `
       SELECT COUNT(*) AS Total
       FROM mov_Logistica_House Lhs
       OUTER APPLY (SELECT MAX(A.Data) AS Data FROM mov_Acompanhamento A WHERE A.IdProjeto_Atividade = Lhs.IdProjeto_Atividade) Ult
-      WHERE ${ondeAberto} AND (Ult.Data IS NULL OR Ult.Data < DATEADD(day, -7, GETDATE()))`),
-    pendenciasDaPessoa(pool, email, nome),
-    pool.request().query(`
+      WHERE ${ondeAberto} AND (Ult.Data IS NULL OR Ult.Data < DATEADD(day, -7, GETDATE()))`,pedido()),
+    pendenciasDaPessoa(pool, email, nome, escopo),
+    pedido().query(`
       SELECT TOP 6 Lhs.Numero_Processo, Cli.Nome AS Cliente
       FROM mov_Logistica_House Lhs
       LEFT JOIN mov_Logistica_Master Lms ON Lms.IdLogistica_Master = Lhs.IdLogistica_Master
       LEFT JOIN cad_Pessoa Cli ON Cli.IdPessoa = Lhs.IdCliente
       WHERE ${ondeAberto} AND ${ondePrazo}
       ORDER BY COALESCE(Lms.Data_Previsao_Embarque, Lms.Data_Previsao_Desembarque, Lhs.Data_Previsao_Entrega)`),
-    pool.request().query(`
+    pedido().query(`
       SELECT TOP 6 Lhs.Numero_Processo, Cli.Nome AS Cliente
       FROM mov_Logistica_House Lhs
       LEFT JOIN cad_Pessoa Cli ON Cli.IdPessoa = Lhs.IdCliente
       OUTER APPLY (SELECT MAX(A.Data) AS Data FROM mov_Acompanhamento A WHERE A.IdProjeto_Atividade = Lhs.IdProjeto_Atividade) Ult
       WHERE ${ondeAberto} AND (Ult.Data IS NULL OR Ult.Data < DATEADD(day, -7, GETDATE()))
       ORDER BY Lhs.Numero_Processo`),
-    pool.request().query(`
+    pedido().query(`
       SELECT TOP 8 Numero_Processo, Cliente, Evento
       FROM (${movimentoSql}) Mov
       ORDER BY Evento, Numero_Processo`),
@@ -1549,8 +1564,9 @@ function xpathValor(nome, valores) {
   return `Campo[@Nome="${nome}" and (${condicao})]`;
 }
 
-async function linhasDosAcompanhados(pool, numeros) {
+async function linhasDosAcompanhados(pool, numeros, escopo) {
   const pedido = pool.request();
+  if (escopo) pedido.input("pessoa",sql.Int,escopo.pessoa);
   numeros.forEach((numero, indice) => pedido.input(`n${indice}`, sql.VarChar(30), numero));
   const marcas = numeros.map((_, indice) => `@n${indice}`).join(", ");
   return pedido.query(`
@@ -1569,23 +1585,34 @@ async function linhasDosAcompanhados(pool, numeros) {
       WHERE A.IdProjeto_Atividade = Lhs.IdProjeto_Atividade
       ORDER BY A.Data DESC
     ) Aco
-    WHERE Lhs.Numero_Processo IN (${marcas})`);
+    WHERE Lhs.Numero_Processo IN (${marcas})
+      ${escopo ? `AND ${PROCESSO_REAL} ${modalidadeSql(escopo.modalidade)} AND ${vinculoDoProcesso("Lhs")}` : ""}`);
 }
 
-export async function mudancasDosAcompanhados(pool, email) {
-  const numeros = listarFavoritos(email)
+export async function favoritosDaCarteira(pool,email,escopo) {
+  const favoritos=listarFavoritos(email);
+  if (!escopo || !favoritos.length) return favoritos;
+  const numeros=favoritos.map(item=>item.processo);
+  const {recordset}=await linhasDosAcompanhados(pool,numeros,escopo);
+  const autorizados=new Set(recordset.map(linha=>String(linha.Numero_Processo).trim().toUpperCase()));
+  return favoritos.filter(item=>autorizados.has(String(item.processo).trim().toUpperCase()));
+}
+
+export async function mudancasDosAcompanhados(pool, email, escopo) {
+  let numeros = listarFavoritos(email)
     .map((item) => String(item.processo ?? "").trim().toUpperCase())
     .filter((numero) => /^[A-Z]{1,4}\d{2,6}-\d{2}$/.test(numero));
   if (!numeros.length) return { itens: [] };
   const chave = `${String(email ?? "").trim().toLowerCase()}|${numeros.join(",")}`;
-  const guardado = cacheMudancas.get(chave);
+  const guardado = !escopo && cacheMudancas.get(chave);
   if (guardado && Date.now() - guardado.quando < 60_000) return guardado.valor;
   let casas;
   try {
-    casas = await linhasDosAcompanhados(pool, numeros);
+    casas = await linhasDosAcompanhados(pool, numeros, escopo);
   } catch {
     return { itens: [] };
   }
+  if (escopo) numeros=casas.recordset.map(linha=>String(linha.Numero_Processo).trim().toUpperCase());
   const porNumero = new Map();
   const porCasa = new Map();
   const porProj = new Map();
@@ -1749,21 +1776,22 @@ export async function mudancasDosAcompanhados(pool, email) {
       };
     }),
   };
-  cacheMudancas.set(chave, { quando: Date.now(), valor });
+  if (!escopo) cacheMudancas.set(chave, { quando: Date.now(), valor });
   return valor;
 }
 
-async function blocoFavoritos(pool, email) {
-  const numeros = listarFavoritos(email).map((item) => item.processo).filter(Boolean);
+async function blocoFavoritos(pool, email, escopo) {
+  let numeros = listarFavoritos(email).map((item) => item.processo).filter(Boolean);
   if (!numeros.length) return bloco("Processos acompanhados", [], "Nenhum processo marcado. Informe um número para acompanhar o que mudar.", "");
   const simples = numeros.map((numero) => item(numero, "acompanhando", "", "", numero, `O que mudou no processo ${numero} desde ontem?`));
   let r;
   try {
-  r = await linhasDosAcompanhados(pool, numeros);
+    r = await linhasDosAcompanhados(pool, numeros, escopo);
   } catch {
-    return bloco("Processos acompanhados", simples, "", "");
+    return bloco("Processos acompanhados", escopo?[]:simples, "", "");
   }
   const porNumero = new Map(r.recordset.map((linha) => [String(linha.Numero_Processo ?? "").trim().toUpperCase(), linha]));
+  if (escopo) numeros=numeros.filter(numero=>porNumero.has(String(numero).toUpperCase()));
   const itens = numeros.map((numero) => {
     const linha = porNumero.get(String(numero).toUpperCase()) ?? {};
     const nota = String(linha.Nota ?? "").replace(/\s+/g, " ").trim();
@@ -1783,17 +1811,22 @@ async function blocoFavoritos(pool, email) {
   return bloco("Processos acompanhados", itens, "", "");
 }
 
-export async function resumoInicial(pool, { email, nome, token, visao, admin, setorManual, modalidadeManual }) {
-  const perfil = await perfilDaConta(pool, email, nome).catch(() => ({ setor: "geral", modalidade: "", semComissao: true }));
-  const opcoes = ["ti", "financeiro", "documental", "operacional", "comercial", "inside", "tudo", "gerencia"];
+export async function resumoInicial(pool, { email, nome, token, visao, admin, setorManual, modalidadeManual, escopo, contextoPricing }) {
+  const perfil = escopo ? {setor:escopo.recorte.visao,modalidade:escopo.modalidade,semComissao:escopo.recorte.semComissao}
+    : await perfilDaConta(pool, email, nome).catch(() => ({ setor: "geral", modalidade: "", semComissao: true }));
+  const opcoes = ["ti", "financeiro", "documental", "operacional", "comercial", "inside", "pricing", "tudo", "gerencia"];
   const manual = setorManual && setorManual !== "auto" ? setorManual : "";
-  const setor = admin && opcoes.includes(visao) ? visao : (manual || perfil.setor || "geral");
+  const setor = escopo?.recorte.visao ?? (admin && opcoes.includes(visao) ? visao : (manual || perfil.setor || "geral"));
   const modalManual = ["IA", "EA", "IM", "EM"].includes(modalidadeManual) ? modalidadeManual : "";
   const modalidade = !admin && setor === "operacional"
     ? modalManual || (modalidadeManual === "todas" ? "" : String(perfil.modalidade ?? ""))
     : "";
   const [tela, favoritos] = await Promise.all([
-    setor === "gerencia"
+    contextoPricing
+      ? telaPricing(pool,contextoPricing)
+      : escopo && setor!=="operacional"
+      ? telaDaCarteira(pool,setor,escopo)
+      : setor === "gerencia"
       ? telaGerencia(pool, admin ? "" : modalManual)
       : setor === "ti"
         ? telaTi(pool)
@@ -1802,19 +1835,44 @@ export async function resumoInicial(pool, { email, nome, token, visao, admin, se
           : setor === "documental"
             ? telaDocumental(pool)
             : setor === "operacional"
-              ? telaOperacional(pool, email, nome, modalidade)
+              ? telaOperacional(pool, email, nome, escopo?.modalidade ?? modalidade,escopo)
               : setor === "comercial" || setor === "inside"
                 ? telaComercial(pool, email, nome, setor === "inside", Boolean(perfil.semComissao) && !admin, Boolean(admin))
                 : setor === "tudo"
                   ? telaTudo(pool)
                   : telaGeral(pool, email, nome),
-    blocoFavoritos(pool, email).catch(() => null),
+    blocoFavoritos(pool, email, escopo).catch(() => null),
   ]);
   tela.favoritos = favoritos;
   try {
-    if (setor === "ti" || setor === "gerencia") tela.placar = placarAvaliacoes(7);
+    if (!escopo && (setor === "ti" || setor === "gerencia")) tela.placar = placarAvaliacoes(7);
   } catch {
     tela.placar = [];
   }
   return tela;
+}
+
+async function telaPricing(pool,contexto) {
+  const [recentes, vencimentos]=await Promise.all([
+    consultarPricing(pool,{acao:"ofertas"},contexto),
+    consultarPricing(pool,{acao:"vencimentos",dias:7},contexto),
+  ]);
+  const itens=linhas=>linhas.slice(0,6).map(linha=>item(
+    String(linha.Oferta??linha.Proposta),
+    [linha.Cliente,[linha.Origem,linha.Destino].filter(Boolean).join(" → "),linha.Transportadora].filter(Boolean).join(" · "),
+    linha["Válida até"]?`Validade: ${diaCurto(linha["Válida até"])}`:"",
+    linha.Vigência,"",`Mostre as taxas e o free time da oferta ${linha.Oferta}.`,
+  ));
+  return {setor:"pricing",rotulo:"Pricing",frase:"Ofertas e vencimentos da sua carteira no HeadCargo.",kpis:[],
+    principal:bloco("Ofertas recentes",itens(recentes.linhas),"Nenhuma oferta encontrada nesta carteira.","Mostre minhas ofertas mais recentes no HeadCargo."),
+    secundarios:[bloco("Ofertas a vencer",itens(vencimentos.linhas),"Nenhuma oferta ativa vence hoje ou nos próximos 7 dias.",
+      "Quais ofertas ativas vencem hoje ou nos próximos 7 dias?")]};
+}
+
+async function telaDaCarteira(pool,setor,escopo) {
+  const {linhas}=await listarProcessosWeb(pool,{abertos:true},escopo);
+  return {setor,rotulo:"Sua carteira",frase:"Processos abertos vinculados à sua conta.",
+    kpis:[],principal:bloco("Processos vinculados",linhas.map(linha=>item(linha.Numero,
+      [linha.Cliente,linha.Situacao].filter(Boolean).join(" · "),"","",linha.Numero,`Resuma o processo ${linha.Numero}.`)),
+    "Nenhum processo aberto vinculado à sua conta.","Quais são os meus processos abertos?"),secundarios:[]};
 }

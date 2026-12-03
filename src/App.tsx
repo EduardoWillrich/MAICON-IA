@@ -453,6 +453,8 @@ export default function App({ usuario, onSair }: { usuario: UsuarioGoogle; onSai
       brutos,
       eventos: normalizarEventos(brutos),
       cadastro: normalizarCadastro(dados.cadastroAtual),
+      periodo: dados.periodo as { inicio?: string; fim?: string } | undefined,
+      limitado: dados.limitado === true,
     };
   }
 
@@ -575,8 +577,10 @@ export default function App({ usuario, onSair }: { usuario: UsuarioGoogle; onSai
       return `SQL:\n${sql}\n\n${relatorioAtual(filtros, eventos, cadastroAtual)}`;
     }
     if (nome === "consultar_log") {
+      logChatRef.current = null;
       const tabela = NOMES_TABELAS.find((t) => t.toLowerCase() === texto(args.tabela).toLowerCase());
       if (!tabela) return "Tabela não encontrada. Use buscar_tabelas.";
+      if (!texto(args.valores)) return "Informe o código do registro para consultar o log.";
       const inicio = brParaIso(texto(args.data_inicio));
       if (!inicio) return "data_inicio inválida; use dd/mm/aaaa.";
       const fimBr = texto(args.data_fim);
@@ -588,6 +592,10 @@ export default function App({ usuario, onSair }: { usuario: UsuarioGoogle; onSai
         dataTermino: fim,
         tabela,
         tipo,
+        ancorar: args.ancorar === true,
+        periodoEstrito: args.periodoEstrito === true,
+        processo: texto(args.processo) || undefined,
+        campoAlterado: texto(args.campoAlterado) || undefined,
         chaves: [
           {
             ...novaChave(),
@@ -596,11 +604,13 @@ export default function App({ usuario, onSair }: { usuario: UsuarioGoogle; onSai
           },
         ],
       };
-      const { eventos: lista, cadastro } = await buscarNaApi(novos);
+      const { eventos: lista, cadastro, periodo, limitado } = await buscarNaApi(novos, sinal);
       logChatRef.current = {
         eventos: lista,
+        campo: novos.campoAlterado,
+        limitado,
         titulo: identificacaoRegistro(novos.tabela, novos.chaves, lista),
-        periodo: `${isoParaBr(novos.dataInicio) || "—"} a ${isoParaBr(novos.dataTermino) || "hoje"}`,
+        periodo: `${isoParaBr(periodo?.inicio ?? novos.dataInicio) || "—"} a ${isoParaBr(periodo?.fim ?? novos.dataTermino) || "hoje"}`,
       };
       void fetch(`${API}/api/memoria`, {
         method: "POST",
@@ -727,6 +737,7 @@ export default function App({ usuario, onSair }: { usuario: UsuarioGoogle; onSai
       />
       <OpcoesPdfModal
         aberto={pdfLogAberto}
+        completoInicial={Boolean(logImpressao?.campo)}
         usuarios={usuariosDoResultado(logImpressao?.eventos ?? [])}
         campos={camposDoResultado(logImpressao?.eventos ?? [])}
         onFechar={() => setPdfLogAberto(false)}

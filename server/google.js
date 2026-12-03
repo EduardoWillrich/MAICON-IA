@@ -14,7 +14,9 @@ const TIPOS = {
 };
 
 export function modeloGoogle() {
-  return MODELO_CHAT;
+  const configured=String(process.env.MAICON_GOOGLE_MODEL||'').trim();
+  if(configured&&!/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,100}$/.test(configured))throw new Error('Modelo Google inválido na configuração.');
+  return configured||MODELO_CHAT;
 }
 
 export function urlGoogle(modelo, fluxo = "gerar") {
@@ -117,6 +119,7 @@ export function pedidoGoogle(corpo) {
       const nome = String(chamada?.function?.name ?? "").trim();
       if (!nome) continue;
       parts.push({
+        ...((chamada.thoughtSignature || chamada.extra_content?.google?.thought_signature) ? { thoughtSignature: chamada.thoughtSignature || chamada.extra_content.google.thought_signature } : {}),
         functionCall: {
           name: nome,
           args: argsDaChamada(chamada.function?.arguments),
@@ -179,6 +182,7 @@ export function partesGoogle(candidato) {
     const nome = String(parte?.functionCall?.name ?? "").trim();
     if (!nome) continue;
     tools.push({
+      ...(parte.thoughtSignature ? { thoughtSignature: parte.thoughtSignature, extra_content: { google: { thought_signature: parte.thoughtSignature } } } : {}),
       id: parte.functionCall.id || `call_${tools.length}_${nome}`,
       type: "function",
       function: {
@@ -202,6 +206,7 @@ function aplicarPedaco(acc, pedaco) {
     const nome = String(parte?.functionCall?.name ?? "").trim();
     if (!nome) continue;
     acc.tools.push({
+      ...(parte.thoughtSignature ? { thoughtSignature: parte.thoughtSignature, extra_content: { google: { thought_signature: parte.thoughtSignature } } } : {}),
       id: parte.functionCall.id || `call_${acc.tools.length}_${nome}`,
       type: "function",
       function: {

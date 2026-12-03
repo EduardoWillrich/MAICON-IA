@@ -1,4 +1,4 @@
-﻿import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
+﻿import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { SymbolLoader } from "./Loader";
 import { FilaAtividades } from "./FilaAtividades";
 
@@ -36,6 +36,50 @@ const GRUPOS_KPI = [
   { id: "resultado", titulo: "Resultado", rotulos: ["Comissão do mês"] },
 ];
 
+const ICONE_PASTA = "M3 17V6a2 2 0 0 1 2-2h4l2 3h7a2 2 0 0 1 2 2v2M3 17l2-5a2 2 0 0 1 2-1h13a2 2 0 0 1 2 2l-2 5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-3Z";
+const ICONE_RELOGIO = "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-5v5l3 2";
+const ICONE_CALENDARIO = "M3 10h18M8 3v4m8-4v4M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z";
+const ICONE_LISTA = "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01";
+
+const ICONES_INICIO = new Map([
+  ["Abertos", ICONE_PASTA],
+  ["Novos no mês", "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6v6h6m-8 3v6m-3-3h6"],
+  ["Movimentados no mês", "M3 8h18m-4-4 4 4-4 4m4 4H3m4-4-4 4 4 4"],
+  ["Sem proposta", "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6v6h6M9 15h6"],
+  ["Atividades atrasadas", ICONE_RELOGIO],
+  ["Parados", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-11-3v6m4-6v6"],
+  ["Prazos em 7 dias", ICONE_CALENDARIO],
+  ["Comissão do mês", "M12 2v20m5-15H9.5a2.5 2.5 0 0 0 0 5h5a2.5 2.5 0 0 1 0 5H7"],
+  ["Alterações", "M4 7h16M4 17h16M8 4v6m8 4v6"],
+  ["Inclusões", "M12 5v14M5 12h14"],
+  ["Atualizações", "M20 4v5h-5M4 20v-5h5M20 9A8 8 0 0 0 6 7M4 15a8 8 0 0 0 14 2"],
+  ["Exclusões", "M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"],
+  ["Pagamento", "M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4"],
+  ["Recebimento", "M12 4v12m-4-4 4 4 4-4M4 16v4h16v-4"],
+  ["Saldo", "M20 8V5H6a2 2 0 0 0 0 4h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2V7m17 6h-5a1.5 1.5 0 0 0 0 3h5"],
+  ["Fila do CE", ICONE_LISTA],
+  ["Fila do IM", ICONE_LISTA],
+  ["Sem CE liberado", "M6 10h12v10H6zM8 10V7a4 4 0 0 1 8 0v3m-4 4v2"],
+  ["Na amostra", "M10 3H3v7m11-7h7v7M3 14v7h7m11-7v7h-7m-6-9h8"],
+  ["Atrasadas", ICONE_RELOGIO],
+  ["Para hoje", `${ICONE_CALENDARIO}M8 15l2 2 5-5`],
+  ["Com você", "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"],
+  ["Na semana", ICONE_CALENDARIO],
+  ["Ofertas recentes", ICONE_LISTA],
+  ["Ofertas a vencer", ICONE_CALENDARIO],
+  ["Processos vinculados", ICONE_PASTA],
+]);
+
+function IconeInicio({ rotulo }: { rotulo: string }) {
+  return (
+    <span className="inicio-cartao-icone" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d={ICONES_INICIO.get(rotulo) ?? ICONE_LISTA} />
+      </svg>
+    </span>
+  );
+}
+
 function gruposDeKpis(kpis: Kpi[]) {
   const usados = new Set<string>();
   const grupos = GRUPOS_KPI.map((grupo) => {
@@ -52,6 +96,17 @@ function gruposDeKpis(kpis: Kpi[]) {
   return grupos.length > 1 ? grupos : null;
 }
 
+function ConteudoKpi({ item }: { item: Kpi }) {
+  return (
+    <>
+      <IconeInicio rotulo={item.rotulo} />
+      <span>{item.rotulo}</span>
+      <strong>{item.valor}</strong>
+      <small>{item.detalhe}</small>
+    </>
+  );
+}
+
 function CartaoGrupo({ grupo }: { grupo: { id: string; titulo: string; itens: Kpi[] } }) {
   return (
     <article className={`inicio-grupo ${grupo.id}`}>
@@ -59,32 +114,12 @@ function CartaoGrupo({ grupo }: { grupo: { id: string; titulo: string; itens: Kp
       <ul>
         {grupo.itens.map((item) => (
           <li key={item.rotulo} className={item.atencao ? "atencao" : ""}>
-            <span>{item.rotulo}</span>
-            <strong>{item.valor}</strong>
-            <small>{item.detalhe}</small>
+            <ConteudoKpi item={item} />
           </li>
         ))}
       </ul>
     </article>
   );
-}
-
-function colunasDoInicio(resumo: Resumo) {
-  const secundarios = resumo.secundarios ?? [];
-  if (resumo.aviso || secundarios.length < 3) {
-    return {
-      equilibrada: false,
-      esquerda: [resumo.principal, ...(resumo.aviso ? [resumo.aviso] : [])],
-      direita: secundarios,
-    };
-  }
-  const esquerda = [resumo.principal];
-  const direita: Bloco[] = [];
-  secundarios.forEach((bloco, indice) => {
-    if (indice % 2 === 0) direita.push(bloco);
-    else esquerda.push(bloco);
-  });
-  return { equilibrada: true, esquerda, direita };
 }
 
 function quantidade(detalhe: string) {
@@ -94,13 +129,20 @@ function quantidade(detalhe: string) {
   return Number.isFinite(valor) ? valor : null;
 }
 
-function Lista({ bloco, onPerguntar }: { bloco: Bloco; onPerguntar: (pergunta: string) => void }) {
+function Lista({ bloco, onPerguntar, limite, mostrarIcone }: { bloco: Bloco; onPerguntar: (pergunta: string) => void; limite?: number; mostrarIcone?: boolean }) {
+  const [expandida, setExpandida] = useState(false);
+  const listaId = useId();
+  const itens = expandida || limite === undefined ? bloco.itens : bloco.itens.slice(0, limite);
+  const podeExpandir = limite !== undefined && bloco.itens.length > limite;
   const valores = bloco.itens.map((item) => (item.partes?.length ? null : quantidade(item.detalhe)));
   const maior = Math.max(0, ...valores.filter((valor): valor is number => valor != null));
   return (
     <section className="inicio-bloco">
       <header>
-        <h3>{bloco.titulo}</h3>
+        <h3 className={mostrarIcone ? "inicio-bloco-titulo-com-icone" : undefined}>
+          {mostrarIcone && <IconeInicio rotulo={bloco.titulo} />}
+          {bloco.titulo}
+        </h3>
         {bloco.pergunta ? (
           <button type="button" onClick={() => onPerguntar(bloco.pergunta || "")}>
             Abrir no chat
@@ -108,8 +150,8 @@ function Lista({ bloco, onPerguntar }: { bloco: Bloco; onPerguntar: (pergunta: s
         ) : null}
       </header>
       {bloco.vazio ? <p className="inicio-vazio">{bloco.vazio}</p> : null}
-      <ul>
-        {bloco.itens.map((item, indice) => {
+      <ul id={listaId}>
+        {itens.map((item, indice) => {
           const valor = valores[indice];
           const largura = valor != null && maior > 0 ? Math.max(6, Math.round((valor / maior) * 100)) : 0;
           return (
@@ -119,7 +161,7 @@ function Lista({ bloco, onPerguntar }: { bloco: Bloco; onPerguntar: (pergunta: s
                   {item.processo ? <em className="processo">{item.processo}</em> : null}
                   {item.marca ? <em className={item.marca === "Atrasada" ? "atrasada" : item.marca === "Hoje" ? "hoje" : ""}>{item.marca}</em> : null}
                 </span>
-              ) : valor != null ? <em>{valor.toLocaleString("pt-BR")}</em> : null}
+              ) : null}
               {item.pergunta ? (
                 <button type="button" className="inicio-cliente" onClick={() => onPerguntar(item.pergunta || "")}>
                   {item.titulo}
@@ -144,6 +186,13 @@ function Lista({ bloco, onPerguntar }: { bloco: Bloco; onPerguntar: (pergunta: s
           );
         })}
       </ul>
+      {podeExpandir && (
+        <footer className="inicio-lista-rodape">
+          <button type="button" aria-controls={listaId} aria-expanded={expandida} onClick={() => setExpandida((atual) => !atual)}>
+            {expandida ? `Mostrar ${limite} mais recentes` : `Mostrar todas (${bloco.itens.length})`}
+          </button>
+        </footer>
+      )}
     </section>
   );
 }
@@ -173,6 +222,8 @@ function Encartes({ itens, onPerguntar }: { itens: Encarte[]; onPerguntar: (perg
 }
 
 function RankingFechamentos({ ranking }: { ranking: Ranking }) {
+  const [ampliado, setAmpliado] = useState(false);
+  const visiveis = ampliado ? ranking.itens : ranking.itens.slice(0, 6);
   const maior = Math.max(1, ...ranking.itens.map((item) => item.qtd));
   return (
     <section className="inicio-bloco inicio-ranking" aria-label={ranking.titulo}>
@@ -182,17 +233,24 @@ function RankingFechamentos({ ranking }: { ranking: Ranking }) {
       </header>
       {ranking.itens.length ? (
         <ol>
-          {ranking.itens.map((item, indice) => (
+          {visiveis.map((item, indice) => (
             <li key={item.nome}>
               <em>{indice + 1}</em>
               <strong title={item.nome}>{item.nome}</strong>
-              <span>{item.qtd.toLocaleString("pt-BR")}</span>
-              <i style={{ "--w": `${Math.max(8, Math.round((item.qtd / maior) * 100))}%` } as CSSProperties} />
+              <i aria-hidden="true" style={{ "--w": `${(item.qtd / maior) * 100}%` } as CSSProperties} />
+              <span className="inicio-ranking-total">{item.qtd.toLocaleString("pt-BR")}</span>
             </li>
           ))}
         </ol>
       ) : (
         <p className="inicio-vazio">{ranking.vazio}</p>
+      )}
+      {ranking.itens.length > 6 && (
+        <footer>
+          <button type="button" aria-expanded={ampliado} onClick={() => setAmpliado((atual) => !atual)}>
+            {ampliado ? "Mostrar os 6 primeiros" : `Mostrar todos (${ranking.itens.length})`}
+          </button>
+        </footer>
       )}
     </section>
   );
@@ -332,7 +390,7 @@ function MarcarProcesso({ api, onMarcado }: { api: string; onMarcado: (processo:
         placeholder="IM5328-26"
         aria-label="Número do processo para acompanhar"
       />
-      <button className="pa-btn-primary" type="submit" disabled={enviando} style={{ fontFamily: "Inter, Segoe UI, sans-serif", fontWeight: 500, fontSize: 13, letterSpacing: "0.06em" }}>{enviando ? "Acompanhando" : "Acompanhar"}</button>
+      <button className="pa-btn-primary" type="submit" disabled={enviando}>{enviando ? "Acompanhando" : "Acompanhar"}</button>
       {erro ? <small className="pa-erro">{erro}</small> : null}
     </form>
   );
@@ -371,76 +429,94 @@ function ProcessosAcompanhados({
   onRemover: (processo: string) => void;
   api: string;
 }) {
-  const [recolhido, setRecolhido] = useState(true);
+  const painelId = useId();
+  const tituloId = useId();
+  const [aberto, setAberto] = useState(false);
+  const base = useRef<HTMLDivElement>(null);
+  const gatilho = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!aberto) return;
+    function fecharFora(evento: PointerEvent) {
+      if (evento.target instanceof Node && !base.current?.contains(evento.target)) setAberto(false);
+    }
+    document.addEventListener("pointerdown", fecharFora);
+    return () => document.removeEventListener("pointerdown", fecharFora);
+  }, [aberto]);
+
+  const titulo = bloco.titulo || "Processos acompanhados";
   return (
-    <section className={`pa-card${recolhido ? " recolhido" : ""}`} aria-label="Processos acompanhados">
-      <header className="pa-header">
-        <h3 className="pa-title">{bloco.titulo || "Processos acompanhados"}</h3>
-        {bloco.itens.length ? <span className="pa-count">{bloco.itens.length}</span> : null}
-        <div className="pa-acoes">
-          {bloco.itens.length ? (
-            <button type="button" className="pa-btn-chat" onClick={() => onPerguntar(perguntaDeTodos(bloco.itens))}>
-              Levar ao chat
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="pa-recolher"
-            aria-expanded={!recolhido}
-            aria-label={recolhido ? "Mostrar processos acompanhados" : "Recolher processos acompanhados"}
-            onClick={() => setRecolhido((atual) => !atual)}
-          >
-            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden>
-              <path fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" d="M6 14l6-6 6 6" />
-            </svg>
-          </button>
-        </div>
-      </header>
-      {recolhido ? null : <MarcarProcesso api={api} onMarcado={onMarcado} />}
-      {recolhido || !bloco.vazio ? null : <p className="pa-vazio">{bloco.vazio}</p>}
-      {!recolhido && bloco.itens.length ? (
-        <ul className="pa-list">
-          {bloco.itens.map((item) => {
-            const empresa = empresaDoAcompanhado(item.detalhe);
-            const mudou = /mudou desde ontem/i.test(item.detalhe);
-            return (
-              <li key={`${item.processo || item.titulo}-${item.detalhe}`} className="pa-item">
-                <button
-                  type="button"
-                  className="pa-main"
-                  onClick={() => onPerguntar(perguntaDoProcesso(item.processo || item.titulo))}
-                >
-                  <span className="pa-code">{item.titulo}</span>
-                  {empresa ? (
-                    <span className="pa-company">
-                      {empresa}
-                      {mudou ? <span className="pa-changed">mudou desde ontem</span> : null}
-                    </span>
-                  ) : null}
-                  {item.texto ? (
-                    <span className="pa-note">
-                      {item.quando ? <span className="pa-note-quando">{item.quando}</span> : null}
-                      <span className="pa-note-texto">{item.texto}</span>
-                    </span>
-                  ) : null}
-                </button>
-                <div className="pa-side">
-                  <span className="pa-tags">
-                    {item.processo ? <span className="pa-tag pa-tag--danger">{item.processo}</span> : null}
-                    {item.texto ? <span className="pa-tag pa-tag--danger">Nota</span> : null}
-                  </span>
-                  {item.processo ? (
-                    <button type="button" className="pa-btn-remove" onClick={() => onRemover(item.processo || "")}>
-                      Tirar
+    <div className="inicio-acompanhados" ref={base} onKeyDown={(evento) => {
+      if (evento.key !== "Escape" || !aberto) return;
+      evento.stopPropagation();
+      setAberto(false);
+      gatilho.current?.focus();
+    }}>
+      <button className="pa-gatilho" type="button" ref={gatilho} aria-expanded={aberto} aria-controls={painelId}
+        onClick={() => setAberto((atual) => !atual)}>
+        {titulo}
+        {bloco.itens.length > 0 && <span className="pa-count">{bloco.itens.length}</span>}
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      <section className="pa-card" id={painelId} aria-labelledby={tituloId} hidden={!aberto}>
+        {aberto && <>
+          <header className="pa-header">
+            <h3 className="pa-title" id={tituloId}>{titulo}</h3>
+            {bloco.itens.length > 0 && (
+              <button type="button" className="pa-btn-chat" onClick={() => onPerguntar(perguntaDeTodos(bloco.itens))}>
+                Levar ao chat
+              </button>
+            )}
+          </header>
+          <MarcarProcesso api={api} onMarcado={onMarcado} />
+          {bloco.vazio && <p className="pa-vazio">{bloco.vazio}</p>}
+          {bloco.itens.length > 0 ? (
+            <ul className="pa-list">
+              {bloco.itens.map((item) => {
+                const empresa = empresaDoAcompanhado(item.detalhe);
+                const mudou = /mudou desde ontem/i.test(item.detalhe);
+                return (
+                  <li key={`${item.processo || item.titulo}-${item.detalhe}`} className="pa-item">
+                    <button
+                      type="button"
+                      className="pa-main"
+                      onClick={() => onPerguntar(perguntaDoProcesso(item.processo || item.titulo))}
+                    >
+                      <span className="pa-code">{item.titulo}</span>
+                      {empresa ? (
+                        <span className="pa-company">
+                          {empresa}
+                          {mudou ? <span className="pa-changed">mudou desde ontem</span> : null}
+                        </span>
+                      ) : null}
+                      {item.texto ? (
+                        <span className="pa-note">
+                          {item.quando ? <span className="pa-note-quando">{item.quando}</span> : null}
+                          <span className="pa-note-texto">{item.texto}</span>
+                        </span>
+                      ) : null}
                     </button>
-                  ) : null}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-    </section>
+                    <div className="pa-side">
+                      <span className="pa-tags">
+                        {item.processo ? <span className="pa-tag pa-tag--danger">{item.processo}</span> : null}
+                        {item.texto ? <span className="pa-tag pa-tag--danger">Nota</span> : null}
+                      </span>
+                      {item.processo ? (
+                        <button type="button" className="pa-btn-remove" onClick={() => onRemover(item.processo || "")}>
+                          Tirar
+                        </button>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+        </>}
+      </section>
+    </div>
   );
 }
 
@@ -486,6 +562,9 @@ export function InicioPainel({
   const [ocultos, setOcultos] = useState<string[]>([]);
   useEffect(() => {
     let ativo = true;
+    setResumo(null);
+    setMarcados([]);
+    setOcultos([]);
     setCarregando(true);
     setErro("");
     const pedir = async () => {
@@ -553,12 +632,7 @@ export function InicioPainel({
     vazio: "",
   };
   if (!favoritos.itens.length) favoritos.vazio = favoritosBase.vazio || "Nenhum processo marcado.";
-  const colunas = resumo ? colunasDoInicio(resumo) : null;
   const grupos = resumo && visao === "gerencia" ? gruposDeKpis(resumo.kpis) : null;
-  const resultado = grupos?.find((grupo) => grupo.id === "resultado") ?? null;
-  const gruposDeCima = grupos?.filter((grupo) => grupo.id !== "resultado") ?? [];
-  const resultadoComRanking = Boolean(resultado && resumo?.ranking);
-
   return (
     <main className="inicio-tela">
       <div className="inicio">
@@ -567,7 +641,30 @@ export function InicioPainel({
             <h2>{primeiro ? `Olá, ${primeiro}` : "Início"}</h2>
             <p>{carregando ? "Buscando o resumo do seu setor." : resumo?.frase}</p>
           </div>
-          {resumo?.rotulo && !carregando ? <span>{resumo.rotulo}</span> : null}
+          {resumo && !carregando && (
+            <div className="inicio-topo-acoes">
+              <ProcessosAcompanhados
+                api={api}
+                bloco={favoritos}
+                onPerguntar={onPerguntar}
+                onMarcado={(processo) => {
+                  const alvo = processo.toUpperCase();
+                  setOcultos((atual) => atual.filter((item) => item !== alvo));
+                  setMarcados((atual) => atual.includes(alvo) ? atual : [alvo, ...atual]);
+                }}
+                onRemover={(processo) => {
+                  const alvo = processo.toUpperCase();
+                  setOcultos((atual) => atual.includes(alvo) ? atual : [...atual, alvo]);
+                  setMarcados((atual) => atual.filter((item) => item.toUpperCase() !== alvo));
+                  void fetch(`${api}/api/favoritos`, {
+                    method: "DELETE",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ processo: alvo }),
+                  });
+                }}
+              />
+            </div>
+          )}
         </header>
 
         {carregando ? (
@@ -586,73 +683,42 @@ export function InicioPainel({
 
         {!carregando && resumo?.kpis ? (
           <div className="inicio-conteudo">
-            {mostrarFila ? <FilaInicio api={api} email={email} onPerguntar={onPerguntar} /> : null}
-            <ProcessosAcompanhados
-              api={api}
-              bloco={favoritos}
-              onPerguntar={onPerguntar}
-              onMarcado={(processo) => {
-                const alvo = processo.toUpperCase();
-                setOcultos((atual) => atual.filter((item) => item !== alvo));
-                setMarcados((atual) => atual.includes(alvo) ? atual : [alvo, ...atual]);
-              }}
-              onRemover={(processo) => {
-                const alvo = processo.toUpperCase();
-                setOcultos((atual) => atual.includes(alvo) ? atual : [...atual, alvo]);
-                setMarcados((atual) => atual.filter((item) => item.toUpperCase() !== alvo));
-                void fetch(`${api}/api/favoritos`, {
-                  method: "DELETE",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ processo: alvo }),
-                });
-              }}
-            />
-            {(visao === "ti" || visao === "gerencia") && resumo.placar?.length ? <PlacarIa itens={resumo.placar} /> : null}
             {grupos ? (
-              <>
-                <section className={`inicio-grupos${resultado ? " dupla" : ""}`} aria-label="Indicadores">
-                  {(resultado ? gruposDeCima : grupos).map((grupo) => (
-                    <CartaoGrupo key={grupo.id} grupo={grupo} />
-                  ))}
-                </section>
-                {resultadoComRanking && resultado && resumo.ranking ? (
-                  <section className="inicio-conjunto" aria-label="Resultado e vendedores">
-                    <CartaoGrupo grupo={resultado} />
-                    <RankingFechamentos ranking={resumo.ranking} />
-                  </section>
-                ) : resultado ? (
-                  <CartaoGrupo grupo={resultado} />
-                ) : null}
-              </>
-            ) : (
+              <section className="inicio-grupos" aria-label="Indicadores">
+                {grupos.map((grupo) => <CartaoGrupo key={grupo.id} grupo={grupo} />)}
+              </section>
+            ) : resumo.kpis.length > 0 ? (
               <section className="inicio-kpis" aria-label="Indicadores">
                 {resumo.kpis.map((item) => (
                   <article key={item.rotulo} className={`inicio-kpi${item.atencao ? " atencao" : ""}${item.tom ? ` ${item.tom}` : ""}`}>
-                    <span>{item.rotulo}</span>
-                    <strong>{item.valor}</strong>
-                    <small>{item.detalhe}</small>
+                    <ConteudoKpi item={item} />
                   </article>
                 ))}
               </section>
-            )}
-            {resumo.ranking && !resultadoComRanking ? <RankingFechamentos ranking={resumo.ranking} /> : null}
-            {visao !== "comercial" && visao !== "inside" && visao !== "financeiro" && resumo.relacionamento?.length ? (
-              <Encartes itens={resumo.relacionamento} onPerguntar={onPerguntar} />
             ) : null}
-            <div className={`inicio-grade${colunas?.equilibrada ? " equilibrada" : ""}`}>
-              <div className="inicio-coluna">
-                {colunas?.esquerda.map((bloco) => (
-                  <Lista key={bloco.titulo} bloco={bloco} onPerguntar={onPerguntar} />
-                ))}
-              </div>
-              {colunas?.direita.length ? (
-                <div className="inicio-coluna">
-                  {colunas.direita.map((bloco) => (
+            {resumo.ranking && <RankingFechamentos ranking={resumo.ranking} />}
+            {mostrarFila && <FilaInicio api={api} email={email} onPerguntar={onPerguntar} />}
+            {visao === "ti" && resumo.aviso ? (
+              <div className="inicio-operacao">
+                <Lista bloco={resumo.principal} limite={8} onPerguntar={onPerguntar} />
+                <div className="inicio-operacao-resumo">
+                  <Lista bloco={resumo.aviso} onPerguntar={onPerguntar} />
+                  {(resumo.secundarios ?? []).map((bloco) => (
                     <Lista key={bloco.titulo} bloco={bloco} onPerguntar={onPerguntar} />
                   ))}
                 </div>
-              ) : null}
-            </div>
+              </div>
+            ) : (
+              <div className="inicio-grade">
+                {[resumo.principal, ...(resumo.aviso ? [resumo.aviso] : []), ...(resumo.secundarios ?? [])].map((bloco) => (
+                  <Lista key={bloco.titulo} bloco={bloco} onPerguntar={onPerguntar} mostrarIcone={!resumo.kpis.length} />
+                ))}
+              </div>
+            )}
+            {(visao === "ti" || visao === "gerencia") && resumo.placar?.length ? <PlacarIa itens={resumo.placar} /> : null}
+            {visao !== "comercial" && visao !== "inside" && visao !== "financeiro" && resumo.relacionamento?.length ? (
+              <Encartes itens={resumo.relacionamento} onPerguntar={onPerguntar} />
+            ) : null}
           </div>
         ) : null}
       </div>

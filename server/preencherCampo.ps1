@@ -112,8 +112,8 @@ public class HcCampo {
 $numero = [string]$env:HC_NUMERO
 $campo = [string]$env:HC_CAMPO
 $valor = [string]$env:HC_VALOR
-if ($env:HC_TESTE_ROTULO -ne "1") {
-  if ($numero -notmatch "\s+teste$") { Write-Output "ERRO Só preencho campo de processo teste."; exit 0 }
+if ($env:HC_TESTE_ROTULO -ne "1" -and $env:HC_BIBLIOTECA -ne "1") {
+  if ($numero -notmatch "\s+teste$" -and $env:HC_AMBIENTE -ne 'homologacao') { Write-Output "ERRO Só preencho campo de processo teste."; exit 0 }
   if (-not $campo.Trim() -or -not $valor.Trim()) { Write-Output "ERRO Falta o campo ou o valor."; exit 0 }
 }
 
@@ -213,12 +213,14 @@ function Mensagem-Ambiguo([string]$pedido, $textos) {
   return "A lista mostrou mais de uma opção para ${pedido}: $lista. Diga a sigla ou o nome completo."
 }
 
-if ($env:HC_TESTE_ROTULO -ne "1") {
-$processos = @(Get-Process -Name Desktop -ErrorAction SilentlyContinue)
+if ($env:HC_TESTE_ROTULO -ne "1" -and $env:HC_BIBLIOTECA -ne "1") {
+. (Join-Path $PSScriptRoot "alvoHeadcargo.ps1")
+try { $processos = @(Processos-HeadCargo) } catch { Write-Output ("ERRO " + $_.Exception.Message); exit 0 }
 if (-not $processos.Count) { Write-Output "ERRO O HeadCargo não está aberto neste computador."; exit 0 }
 $ids = @{}
 foreach ($p in $processos) { $ids[[uint32]$p.Id] = $true }
 $script:janela = [IntPtr]::Zero
+$script:quantidadeJanelas = 0
 $script:ids = $ids
 [HcCampo]::EnumWindows({
   param($h, $l)
@@ -227,10 +229,11 @@ $script:ids = $ids
   if (-not $script:ids.ContainsKey($dono)) { return $true }
   $classe = New-Object System.Text.StringBuilder 80
   [void][HcCampo]::GetClassName($h, $classe, 80)
-  if ($classe.ToString() -eq "TfrmPrincipal") { $script:janela = $h }
+  if ($classe.ToString() -eq "TfrmPrincipal") { $script:janela = $h; $script:quantidadeJanelas++ }
   return $true
 }, [IntPtr]::Zero) | Out-Null
 if ($script:janela -eq [IntPtr]::Zero) { Write-Output "ERRO O HeadCargo não está aberto neste computador."; exit 0 }
+if ($script:quantidadeJanelas -ne 1) { Write-Output "ERRO Há mais de uma janela do HeadCargo configurado. Deixe apenas a sessão de teste aberta."; exit 0 }
 [HcCampo]::Raiz = $script:janela
 
 $script:achouNumero = $false
@@ -1443,6 +1446,7 @@ function Faixas-Visiveis($origem) {
   return @($script:faixasVisiveis)
 }
 
+if ($env:HC_BIBLIOTECA -eq "1") { return }
 if ($env:HC_TESTE_ROTULO -eq "1") {
   $bruto = $env:HC_CASOS | ConvertFrom-Json
   $casos = if ($bruto -is [System.Array]) { $bruto } else { @($bruto) }

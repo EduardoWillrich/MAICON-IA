@@ -28,6 +28,8 @@ const ALIAS_CAMPO = {
   IdResponsavel_Legal: { tabela: "cad_Pessoa", id: "IdPessoa", nome: "Nome" },
   IdFuncionario_Responsavel: { tabela: "cad_Pessoa", id: "IdPessoa", nome: "Nome" },
   IdVendedor_Responsavel: { tabela: "cad_Pessoa", id: "IdPessoa", nome: "Nome" },
+  IdVendedor: { tabela: "cad_Pessoa", id: "IdPessoa", nome: "Nome" },
+  IdStatus_Processo_Logistico: { tabela: "cad_Status_Processo_Logistico", id: "IdStatus_Processo_Logistico", nome: "Descricao" },
   IdIndicacao: { tabela: "cad_Pessoa", id: "IdPessoa", nome: "Nome" },
   IdPessoa_Vinculo: { tabela: "cad_Pessoa", id: "IdPessoa", nome: "Nome" },
   IdUsuario_Criacao: { tabela: "sys_Usuario", id: "IdUsuario", nome: "Nome" },
@@ -96,7 +98,7 @@ function nomeCanonico(nome) {
   return bruto.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/^Id_/, "Id");
 }
 
-let esquemaCache = null;
+const esquemasPorPool = new WeakMap();
 
 function idValido(valor) {
   const n = Number(valor);
@@ -123,7 +125,8 @@ function rotuloDaTabela(tabela, rotuloPorTabela) {
 }
 
 async function carregarEsquema(pool) {
-  if (esquemaCache) return esquemaCache;
+  const salvo = esquemasPorPool.get(pool);
+  if (salvo) return salvo;
   const [fks, pks, cols] = await Promise.all([
     pool.request().query(`
       Select
@@ -178,8 +181,9 @@ async function carregarEsquema(pool) {
     tabelasPorPk.get(linha.Coluna).push(linha.Tabela);
   }
 
-  esquemaCache = { fkPorColuna, fkPorTabelaColuna, tabelasPorPk, rotuloPorTabela };
-  return esquemaCache;
+  const esquema = { fkPorColuna, fkPorTabelaColuna, tabelasPorPk, rotuloPorTabela };
+  esquemasPorPool.set(pool, esquema);
+  return esquema;
 }
 
 function resolverTabela(tabela, id, esquema) {
@@ -811,7 +815,7 @@ export async function enriquecerNomes(pool, eventos, cadastro) {
       aplicarEventos(eventos, mapas);
       aplicarCadastro(cadastro, mapas);
     } catch {
-      esquemaCache = null;
+      esquemasPorPool.delete(pool);
     }
   }
   try {

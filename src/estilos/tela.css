@@ -10,6 +10,8 @@
   --cyan: #26c6da;
   --banner: #16324f;
   --banner-line: #2d6aa6;
+  --painel-transparente: color-mix(in srgb, var(--card) 52%, transparent);
+  --painel-desfoque: blur(16px) saturate(125%);
   font-family: Inter, "Segoe UI", system-ui, sans-serif;
 }
 
@@ -23,6 +25,7 @@ html.tema-claro {
   --muted: #5c6778;
   --banner: #e7f0fa;
   --banner-line: #b7cbe4;
+  --painel-transparente: color-mix(in srgb, var(--card) 62%, transparent);
 }
 
 html.tema-escuro {

@@ -1,7 +1,9 @@
 import sql from "mssql";
-import { pessoaDaConta } from "./pessoaConta.js";
+import { usuarioPonteDaConta } from "./ponte/identidade.js";
+import { FalhaPonte } from "./ponte/sessoes.js";
+import { equipeAtiva,perfilDaEquipe } from "./equipeTarefa.js";
 
-const cache = new Map();
+const cachePorPool = new WeakMap();
 const MINUTOS = 5 * 60 * 1000;
 
 export function classificarCargo(nome) {
@@ -9,7 +11,10 @@ export function classificarCargo(nome) {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toUpperCase();
-  if (texto.includes("INSIDE") || texto.includes("PRICING") || texto.includes("SUPPORT SALES")) return "inside";
+  if (/\bQUALIDADE\b/.test(texto)) return "qualidade";
+  if (/\b(?:GERENTE|GERENCIA)\b/.test(texto)) return "gerencia";
+  if (texto.includes("PRICING") || /\bPRECIFICACAO\b/.test(texto)) return "pricing";
+  if (texto.includes("INSIDE") || texto.includes("SUPPORT SALES")) return "inside";
   if (texto.includes("DOCUMENT")) return "documental";
   if (
     texto.includes("OPERAC") ||
@@ -24,15 +29,19 @@ export function classificarCargo(nome) {
 }
 
 async function pessoaPorConta(pool, email) {
-  const pessoa = await pessoaDaConta(pool, email);
-  if (!pessoa) return null;
-  const cargo = await pool.request().input("id", sql.Int, pessoa.IdPessoa).query(`
+  let pessoa;
+  try { pessoa = await usuarioPonteDaConta(pool, {email}); }
+  catch (erro) {
+    if (erro instanceof FalhaPonte) return null;
+    throw erro;
+  }
+  const cargo = await pool.request().input("id", sql.Int, pessoa.idPessoa).query(`
     SELECT TOP 1 C.Nome AS Cargo
     FROM cad_Funcionario F
     JOIN cad_Cargo C ON C.IdCargo = F.IdCargo
     WHERE F.IdPessoa = @id
   `);
-  return { IdPessoa: pessoa.IdPessoa, Cargo: cargo.recordset[0]?.Cargo ?? "" };
+  return { IdPessoa: pessoa.idPessoa, Cargo: cargo.recordset[0]?.Cargo ?? "" };
 }
 
 async function modalidadeDaPessoa(pool, idPessoa) {
@@ -70,8 +79,24 @@ async function papeisDaPessoa(pool, idPessoa) {
   return r.recordset;
 }
 
+async function equipesDaPessoa(pool,idPessoa) {
+  const {recordset}=await pool.request().input("id",sql.Int,idPessoa).query(`
+    SELECT DISTINCT E.Codigo AS codigo,E.Nome AS nome,S.Nome AS superior,ISNULL(M.Lider,0) AS lider
+    FROM cad_Funcionario F
+    JOIN cad_Equipe_Tarefa_Membro M ON M.IdFuncionario=F.IdPessoa
+    JOIN cad_Equipe_Tarefa E ON E.IdEquipe_Tarefa=M.IdEquipe_Tarefa
+    LEFT JOIN cad_Equipe_Tarefa S ON S.IdEquipe_Tarefa=E.IdEquipe_Tarefa_Superior
+    WHERE F.IdPessoa=@id ORDER BY E.Nome,E.Codigo`);
+  return recordset.filter(equipeAtiva).map(equipe=>({...equipe,lider:Boolean(equipe.lider)}));
+}
+
 export async function perfilDaConta(pool, email, nome) {
   const conta = String(email ?? "").trim().toLowerCase();
+  let cache = cachePorPool.get(pool);
+  if (!cache) {
+    cache = new Map();
+    cachePorPool.set(pool, cache);
+  }
   const salvo = cache.get(conta);
   if (salvo && Date.now() - salvo.quando < MINUTOS) return salvo.perfil;
 
@@ -81,15 +106,26 @@ export async function perfilDaConta(pool, email, nome) {
     cache.set(conta, { quando: Date.now(), perfil });
     return perfil;
   }
-  const linhas = await papeisDaPessoa(pool, Number(pessoa.IdPessoa));
+  const [linhas,equipes] = await Promise.all([
+    papeisDaPessoa(pool,Number(pessoa.IdPessoa)),
+    equipesDaPessoa(pool,Number(pessoa.IdPessoa)).catch(()=>null),
+  ]);
   const papeis = [...new Set(linhas.map((l) => String(l.Papel ?? "").trim()).filter(Boolean))];
-  const setor = classificarCargo(pessoa.Cargo);
+  const deteccao=perfilDaEquipe(equipes??[],classificarCargo(pessoa.Cargo));
+  const {setor}=deteccao;
   const bloqueiaComissao = papeis.some((p) => p.toUpperCase().includes("BLOQ_VIS_TAXA_COMISSAO"));
   const flag = linhas.reduce((max, l) => Math.max(max, Number(l.ComissaoVendedor) || 0), 0);
-  const modalidade = setor === "operacional" ? await modalidadeDaPessoa(pool, Number(pessoa.IdPessoa)) : "";
+  const modalidade = deteccao.equipeComModalidade ? deteccao.modalidadeEquipe
+    : setor === "operacional" ? await modalidadeDaPessoa(pool, Number(pessoa.IdPessoa)) : "";
   const perfil = {
     encontrado: true,
+    idPessoa: Number(pessoa.IdPessoa),
     setor,
+    fonteSetor:deteccao.fonteSetor,
+    conflitoEquipes:deteccao.conflitoEquipes,
+    equipes:equipes??[],
+    equipesDisponiveis:equipes!==null,
+    modalidadeEquipe:deteccao.modalidadeEquipe,
     cargo: String(pessoa.Cargo ?? "").trim(),
     semComissao: bloqueiaComissao || (setor === "operacional" && flag === 0),
     papeis: papeis.slice(0, 12),

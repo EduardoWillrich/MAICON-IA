@@ -1,4 +1,6 @@
 import sql from "mssql";
+import { atividadeComAcao, BOT_ATIVIDADES, vinculoDoProcesso } from "./acessoProcessos.js";
+import { permissaoDaFerramenta } from "./niveisIa.js";
 import { pessoaDaConta } from "./pessoaConta.js";
 import { pedidoFichaCliente } from "./pedidoFicha.js";
 import { enriquecerNomes } from "./nomes.js";
@@ -18,6 +20,7 @@ import { montarPropostaEmail } from "./propostaEmail.js";
 import { operacoesBot, textoTarefa } from "./operacoesBot.js";
 import { consultaDeAtividade } from "./intencaoAtividade.js";
 import { painelExcecoes } from "./inteligenciaOperacional.js";
+export { perguntaMeuDia } from "./pedidoMeuDia.js";
 
 const NUMERO = /^[A-Za-z0-9./-]{3,30}$/;
 const cacheConsulta = new Map();
@@ -281,20 +284,6 @@ export function montarPainelDia(nome, linhas, agora = new Date()) {
     grupos: grupos.filter((grupo) => grupo.itens.length),
     vazio: grupos.every((grupo) => !grupo.itens.length) ? "Nada pendente no seu nome." : "",
   };
-}
-
-export function perguntaMeuDia(texto) {
-  const chave = String(texto ?? "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase()
-    .replace(/[.!?]+$/g, "");
-  return (
-    chave === "como está o meu dia" ||
-    chave === "como esta o meu dia" ||
-    chave === "o que eu preciso fazer hoje" ||
-    chave === "o que preciso fazer hoje"
-  );
 }
 
 export function textoParaCliente(resumo) {
@@ -782,7 +771,7 @@ async function followDaAtividade(pool, pedido) {
 }
 
 async function pendencias(pool, args, ctx) {
-  const pessoa = await pessoaDaConta(pool, ctx.email);
+  const pessoa = ctx.pessoa ? {IdPessoa:ctx.pessoa,Nome:ctx.nome} : await pessoaDaConta(pool, ctx.email);
   if (!pessoa) return `Não localizei no HeadCargo o cadastro do e-mail ${String(ctx.email ?? "").trim() || "desta conta"}.`;
   const escopo = ["hoje", "atrasadas", "semana", "abertas"].includes(args.escopo) ? args.escopo : "abertas";
   const filtro =
@@ -793,7 +782,8 @@ async function pendencias(pool, args, ctx) {
         : escopo === "abertas"
           ? "(Ati.Previsao_Termino IS NULL OR CAST(Ati.Previsao_Termino AS date) < DATEADD(day, 8, CAST(GETDATE() AS date)))"
           : "Ati.Previsao_Termino IS NOT NULL AND CAST(Ati.Previsao_Termino AS date) >= CAST(GETDATE() AS date) AND CAST(Ati.Previsao_Termino AS date) < DATEADD(day, 8, CAST(GETDATE() AS date))";
-  const r = await pool.request().input("id", sql.Int, pessoa.IdPessoa).query(`
+  const r = await pool.request().input("id", sql.Int, pessoa.IdPessoa)
+    .input("modalProcessos",sql.VarChar(8),ctx.recorte?.modalidade?`${ctx.recorte.modalidade}%`:"%").query(`
     SELECT
       Tar.Descricao AS Atividade,
       Lhs.Numero_Processo,
@@ -803,7 +793,9 @@ async function pendencias(pool, args, ctx) {
     LEFT JOIN mov_Logistica_House Lhs ON Lhs.IdProjeto_Atividade = Ati.IdProjeto_Atividade
     WHERE Ati.IdResponsavel = @id
       AND Ati.Data_Termino IS NULL
-      AND Ati.Situacao NOT IN (4, 6)
+      AND Ati.Situacao NOT IN (4, 5, 6)
+      AND (Lhs.IdLogistica_House IS NULL OR (${PROCESSO_REAL}
+        AND Lhs.Data_Fechamento_Processo IS NULL AND Lhs.Numero_Processo LIKE @modalProcessos))
       AND ${filtro}
     ORDER BY CASE WHEN Ati.Previsao_Termino IS NULL THEN 1 ELSE 0 END, Ati.Previsao_Termino`);
   const titulo =
@@ -814,11 +806,14 @@ async function pendencias(pool, args, ctx) {
         : escopo === "abertas"
           ? "Pendências em aberto"
           : "Pendências dos próximos 7 dias";
-  const linhas = r.recordset.map(
-    (linha) =>
-      `${dataCurta(linha.Previsao_Termino)} · ${String(linha.Numero_Processo ?? "sem processo").trim()} · ${String(linha.Atividade ?? "Atividade").trim()}`,
-  );
-  return `${titulo} de ${String(pessoa.Nome).trim()}\n${lista(linhas, "Nenhuma pendência nesse recorte.")}`;
+  const linhas = r.recordset.map((linha) => ({
+    Processo: String(linha.Numero_Processo ?? "Sem processo").trim(),
+    Atividade: String(linha.Atividade ?? "Atividade").trim(),
+    Prazo: dataCurta(linha.Previsao_Termino),
+  }));
+  if (!linhas.length) return { texto: "Você não tem pendências neste recorte.", linhas };
+  const [unica] = linhas;
+  return { texto: linhas.length > 1 ? titulo : `${titulo}\n\n${unica.Atividade} · ${unica.Processo} · ${unica.Prazo}`, linhas };
 }
 
 function rotuloCampoLog(nome) {
@@ -1393,7 +1388,7 @@ function condicaoDoPrazo(marco, modo, dias) {
   return `(${real} IS NULL AND ${previsto} IS NOT NULL AND ${previsto} < DATEADD(day, @dias, CAST(GETDATE() AS date)))`;
 }
 
-async function prazos(pool, args, recorte) {
+async function prazos(pool, args, recorte, pessoa) {
   const dias = diasDe(args.dias, 7);
   const modo = modoDoPrazo(args);
   const marcos = marcosDoPrazo(args);
@@ -1420,11 +1415,12 @@ async function prazos(pool, args, recorte) {
     LEFT JOIN cad_Pessoa Cli ON Cli.IdPessoa = Lhs.IdCliente
     WHERE ${recorteAberto}
       ${filtroModalidadePedido(args, recorte)}
+      ${recorte.soVinculados ? `AND ${vinculoDoProcesso("Lhs")}` : ""}
       AND (
         ${condicoes}
       )
     ORDER BY ABS(DATEDIFF(day, CAST(GETDATE() AS date), COALESCE(Lms.Data_Previsao_Embarque, Lms.Data_Previsao_Desembarque, Lhs.Data_Previsao_Entrega)))`;
-  const r = await pool.request().input("dias", sql.Int, dias).query(comando);
+  const r = await pool.request().input("dias", sql.Int, dias).input("pessoa",sql.Int,pessoa||0).query(comando);
   const linhas = r.recordset.map((linha) => {
     const marco = (real, previsto, nome) => {
       if (real) return `${nome} ${dataCurta(real)}`;
@@ -1451,7 +1447,7 @@ async function prazos(pool, args, recorte) {
   return consultaPronta(`${titulo}\n${lista(linhas, vazio)}`, comando, r.recordset, { dias });
 }
 
-async function processosParados(pool, args, recorte) {
+async function processosParados(pool, args, recorte, pessoa) {
   const dias = diasDe(args.dias, 7);
   const comando = `
     SELECT
@@ -1469,9 +1465,10 @@ async function processosParados(pool, args, recorte) {
       AND ${PROCESSO_REAL}
       AND Lhs.Data_Abertura_Processo >= DATEADD(month, -6, CAST(GETDATE() AS date))
       ${filtroModalidadeSql(recorte)}
+      ${recorte.soVinculados ? `AND ${vinculoDoProcesso("Lhs")}` : ""}
       AND (Ult.Data IS NULL OR Ult.Data < DATEADD(day, -@dias, GETDATE()))
     ORDER BY CASE WHEN Ult.Data IS NULL THEN 1 ELSE 0 END, Ult.Data`;
-  const r = await pool.request().input("dias", sql.Int, dias).query(comando);
+  const r = await pool.request().input("dias", sql.Int, dias).input("pessoa",sql.Int,pessoa||0).query(comando);
   const linhas = r.recordset.map(
     (linha) => `${linha.Numero_Processo} · ${String(linha.Cliente ?? "").trim()} · ${linha.Ultimo ? `último acompanhamento ${dataCurta(linha.Ultimo)}` : "sem acompanhamento"}`,
   );
@@ -1807,7 +1804,10 @@ async function atividadesPendentes(pool, args, recorte) {
     Idade: idadeDaFila(linha.Dias_Fila, linha.Responsavel),
     Motivo: notaCurta(linha.Motivo) || "Motivo não informado",
   }));
-  return consultaPronta(textoRegistros(titulo, linhas, `Nenhuma atividade pendente em ${ano}.`, "Ordenado pelo que vence primeiro e, em seguida, pelo que está há mais tempo na fila."), comando, linhas, { ano: sufixo });
+  const texto = linhas.length > 1
+    ? `## ${titulo}\n\n${linhas.length} atividades pendentes em ${ano}, ordenadas por prazo.`
+    : textoRegistros(titulo, linhas, `Nenhuma atividade pendente em ${ano}.`);
+  return consultaPronta(texto, comando, linhas, { ano: sufixo });
 }
 
 function diasDaViagem(previsto, realizado) {
@@ -3353,14 +3353,17 @@ async function ferramentasOperacionais(pool, nome, dados, ctx) {
 }
 
 export function ferramentaDaVisao(nome, setor) {
+  if (setor === "pricing") return ["pricing_headcargo","inteligencia_maicon","proposta_processo","resumo_processo",
+    "buscar_processos","pendencias","lembrar_preferencia","esquecer_preferencia"].includes(nome);
+  if (nome === "pricing_headcargo") return false;
+  if (setor === "atividades" && BOT_ATIVIDADES.has(nome)) return false;
+  if (nome === "inteligencia_maicon") return true;
   if (["tarefa_bot", "rotina_bot", "painel_excecoes", "regras_bot"].includes(nome)) return true;
   if (setor === "atividades") {
     return [
       "projeto_tarefas",
       "monitores_campo",
       "gatilhos_atividade",
-      "comando_bot",
-      "aprendizado_bot",
       "andamento_atividade",
       "explicar_campo_livre",
       "resumo_processo",
@@ -3509,6 +3512,7 @@ async function andamentoAtividade(pool, args, ctx) {
     SELECT TOP ${limite}
       Ati.IdAtividade,
       Lhs.Numero_Processo,
+      Tar.IdTarefa,
       Tar.Codigo,
       Tar.Descricao AS Atividade,
       Res.Nome AS Responsavel,
@@ -3792,8 +3796,12 @@ function embalagem(resultado) {
 
 export async function executarFuncao(pool, nome, args, ctx) {
   if (!FUNCOES.has(nome)) throw new Error("Função desconhecida.");
+  if (!permissaoDaFerramenta(ctx.acesso,nome)) throw new Error("Sua conta não tem permissão para esta consulta.");
   const dados = args && typeof args === "object" ? args : {};
   const recorte = ctx.recorte ?? {};
+  if (recorte.visao === "atividades" && (BOT_ATIVIDADES.has(nome) || atividadeComAcao(nome,dados))) {
+    throw new Error("A área de Atividades está disponível para consulta.");
+  }
   if (consultaDeAtividade(ctx.pergunta) && ["comando_bot", "andamento_atividade"].includes(nome)) {
     return embalagem(await andamentoAtividade(pool, { numero: dados.numero, codigo: dados.codigo, pendentes: dados.pendentes, requisitos: dados.requisitos === true || /o que falta|o que precisa|requisit|obrigat/i.test(ctx.pergunta) }, ctx));
   }
@@ -3822,8 +3830,8 @@ export async function executarFuncao(pool, nome, args, ctx) {
   if (nome === "propostas_periodo") return embalagem(await propostasPeriodo(pool, dados, recorte, ctx));
   if (nome === "comissao_periodo") return embalagem(await comissaoPeriodo(pool, dados, recorte, ctx));
   if (nome === "processos_abertos_cliente") return embalagem(await processosAbertosCliente(pool, dados, recorte, ctx));
-  if (nome === "prazos") return embalagem(await prazos(pool, dados, recorte));
-  if (nome === "processos_parados") return embalagem(await processosParados(pool, dados, recorte));
+  if (nome === "prazos") return embalagem(await prazos(pool, dados, recorte, ctx.pessoa));
+  if (nome === "processos_parados") return embalagem(await processosParados(pool, dados, recorte, ctx.pessoa));
   if (nome === "documental_ce") return embalagem(await documentalCe(pool, dados, ctx));
   if (nome === "atividades_pendentes") return embalagem(await atividadesPendentes(pool, dados, recorte));
   if (nome === "divergencias_viagem") return embalagem(await divergenciasViagem(pool, dados, recorte));

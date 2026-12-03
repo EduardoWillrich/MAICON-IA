@@ -14,6 +14,8 @@ test('revogação local impede reutilizar sessão assinada do MAICON IA',()=>{
       const {contaDoToken}=await import('./server/identidade.js');
       const {appSessions}=await import('./server/centralSessions.js');
       const token=criarSessaoAssinada('usuario@test.invalid','Teste');
+      await assert.rejects(contaDoToken(token,'outra-conta@test.invalid'),{code:'session_account_mismatch'});
+      assert.equal((await contaDoToken(token,'USUARIO@test.invalid')).email,'usuario@test.invalid');
       assert.equal((await contaDoToken(token)).email,'usuario@test.invalid');
       appSessions.revoke(appSessions.reference(token));
       await assert.rejects(contaDoToken(token),/encerrada pela central/);

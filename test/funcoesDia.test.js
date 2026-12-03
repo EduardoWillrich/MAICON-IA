@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { buildSync } from "esbuild";
+import { createRequire } from "node:module";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   anoCheio,
   escolherCliente,
@@ -50,6 +54,33 @@ test("meu dia não é a lista de pendências de hoje", () => {
   assert.equal(perguntaMeuDia("Como está o meu dia?"), true);
   assert.equal(perguntaMeuDia("  o que eu preciso fazer hoje. "), true);
   assert.equal(perguntaMeuDia("Quais são minhas pendências de hoje?"), false);
+  assert.equal(perguntaMeuDia("Bom dia, tudo bem? o que temos pra hoje"), true);
+  assert.equal(perguntaMeuDia("Oi! Boa tarde, como você está? E o que tenho para hoje?"), true);
+  assert.equal(perguntaMeuDia("Bom dia, tudo bem?"), false);
+  assert.equal(perguntaMeuDia("Bom dia, o que temos pra hoje no processo IM6585-26?"), false);
+});
+
+test("Meu dia responde à saudação com os dados da agenda e deixa a tabela disponível nos detalhes", () => {
+  const codigo = buildSync({
+    stdin: { contents: 'export * from "./src/DiaResumo.tsx"; export * from "./src/resumoDoDia.ts"; export * from "./src/receitasIa.ts";', resolveDir: process.cwd() },
+    jsx: "automatic", bundle: true, platform: "node", packages: "external", format: "cjs", write: false,
+    loader: { ".css": "empty" },
+  }).outputFiles[0].text;
+  const modulo = { exports: {} };
+  Function("require", "module", "exports", codigo)(createRequire(import.meta.url), modulo, modulo.exports);
+  const { DiaCard, resumoDoDia, receitaSalva } = modulo.exports;
+  const pergunta = "Bom dia, tudo bem? o que temos pra hoje";
+  assert.deepEqual(receitaSalva(pergunta), [{ nome: "meu_dia", args: {} }]);
+  const agora = new Date("2026-11-30T15:00:00Z");
+  const dia = montarPainelDia("EDUARDO WILLRICH", Array.from({ length: 12 }, () => ({
+    IdAtividade: 22, Atividade: "Confirmar o draft", Numero_Processo: "IM6585-26", Previsao_Termino: "2026-11-29",
+  })), agora);
+  const html = renderToStaticMarkup(React.createElement(DiaCard, { dia, pergunta, abrirHeadCargo: true }));
+  assert.match(html, /Bom dia, Eduardo! Tudo certo por aqui\. Nenhuma atividade vence hoje\. Você tem 12 atividades atrasadas\.[\s\S]*<details class="meu-dia-detalhes"><summary>Ver detalhes da agenda<\/summary>[\s\S]*<table/);
+  assert.match(html, /Abrir Confirmar o draft no processo IM6585-26 no HeadCargo/);
+  const diaVazio = montarPainelDia("Eduardo", [], agora);
+  assert.match(resumoDoDia(diaVazio, "Como está meu dia?"), /^Conferi sua agenda.*nenhuma atividade pendente/);
+  assert.equal(resumoDoDia({ ...diaVazio, nome: "", vazio: "Cadastro não localizado." }, "Boa tarde, o que tenho pra hoje?"), "Boa tarde! Cadastro não localizado.");
 });
 
 test("o ano do processo segue o pedido e, sem pedido, o ano atual", () => {

@@ -5,6 +5,8 @@ import { promisify } from "node:util";
 import { prepararEscolha } from "./escolhaSistema.js";
 import { executarNoDesktop } from "./filaDesktop.js";
 import { executarComConfirmacao } from "./confirmacaoDesktop.js";
+import { ambienteHeadcargo, verificarDestinoNativoHeadcargo } from './ambienteHeadcargo.js';
+function ambienteDoBot(){const a=ambienteHeadcargo();return {...process.env,HC_EXECUTAVEL:a.executavel};}
 
 const exec = promisify(execFile);
 const pasta = dirname(fileURLToPath(import.meta.url));
@@ -26,7 +28,7 @@ export function numeroCitado(texto) {
 export function numeroParaConsulta(valor, admin) {
   const citado = numeroCitado(valor);
   const lido = processoDeTeste(citado);
-  if (!lido.teste) return { ok: true, numero: "" };
+  if (!lido.teste) return { ok: true, numero: ambienteHeadcargo().homologacao && admin ? lido.rotulo : "" };
   if (!admin) return { ok: false, erro: "Processo de teste só pode ser pedido por um administrador." };
   return { ok: true, numero: lido.rotulo };
 }
@@ -53,7 +55,7 @@ export function abrirAtividadeNoHeadCargo({ numero, nome, codigo }) {
     try {
       const { stdout } = await exec("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(pasta, "abrirAtividade.ps1")], {
         timeout: 180000, windowsHide: true,
-        env: { ...process.env, HC_NUMERO: processo.rotulo, HC_NOME: String(nome).trim().slice(0,120), HC_CODIGO: String(codigo || "").trim().slice(0,20) },
+        env: { ...ambienteDoBot(), HC_NUMERO: processo.rotulo, HC_NOME: String(nome).trim().slice(0,120), HC_CODIGO: String(codigo || "").trim().slice(0,20) },
       });
       return lerSaidaDoBot(stdout);
     } catch (erro) {
@@ -66,11 +68,16 @@ export function abrirAtividadeNoHeadCargo({ numero, nome, codigo }) {
 async function concluirAtividadeLivre({ numero, nome, codigo, caminho, acao = "concluir", botao = "", confirmar }) {
   const pedido = String(botao || (acao === "restaurar" ? "Restaurar" : "Concluir")).trim();
   const chave = pedido.toUpperCase();
-  const verbo = chave.startsWith("RESTAUR") ? "restauro" : chave.startsWith("CANCEL") ? "cancelo" : chave.startsWith("CONCLU") ? "concluo" : "altero";
   const rotulo = processoDeTeste(numero);
-  if (!rotulo.teste) return { ok: false, texto: `Só ${verbo} atividade de processo teste.` };
+  if (!rotulo.codigo) return {ok:false,texto:'Número de processo inválido.'};
   const atividade = String(nome ?? "").trim();
   if (!atividade) return { ok: false, texto: `Diga o nome da atividade para ${pedido.toLowerCase()}.` };
+  let destino;
+  try {
+    destino = verificarDestinoNativoHeadcargo();
+  } catch (erro) {
+    return { ok: false, texto: erro.message };
+  }
   try {
     const execucao = await executarComConfirmacao(() => exec(
       "powershell.exe",
@@ -80,6 +87,7 @@ async function concluirAtividadeLivre({ numero, nome, codigo, caminho, acao = "c
         windowsHide: true,
         env: {
           ...process.env,
+          HC_EXECUTAVEL: destino.executavel,
           HC_NUMERO: rotulo.rotulo,
           HC_NOME: atividade.slice(0, 120),
           HC_CODIGO: String(codigo ?? "").trim().slice(0, 20),
@@ -113,10 +121,16 @@ export function preencherCampoNoHeadCargo(pedido) {
 
 async function preencherCampoLivre({ numero, campo, valor, escolha = null }) {
   const rotulo = processoDeTeste(numero);
-  if (!rotulo.teste) return { ok: false, texto: "O bot só preenche campo de processo teste." };
+  if (!rotulo.codigo) return {ok:false,texto:'Número de processo inválido.'};
   const nomeCampo = String(campo ?? "").trim();
   const texto = String(valor ?? "").trim();
   if (!nomeCampo || !texto) return { ok: false, texto: "Diga o campo e o valor que o bot deve digitar." };
+  let destino;
+  try {
+    destino = verificarDestinoNativoHeadcargo();
+  } catch (erro) {
+    return { ok: false, texto: erro.message };
+  }
   try {
     const { stdout } = await exec(
       "powershell.exe",
@@ -126,6 +140,7 @@ async function preencherCampoLivre({ numero, campo, valor, escolha = null }) {
         windowsHide: true,
         env: {
           ...process.env,
+          HC_EXECUTAVEL: destino.executavel,
           HC_NUMERO: rotulo.rotulo,
           HC_CAMPO: nomeCampo.slice(0, 80),
           HC_VALOR: texto.slice(0, 80),

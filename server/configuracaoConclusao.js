@@ -34,6 +34,13 @@ export function analisarMonitorConclusao(monitor) {
   if (grupo && regraArquivo && /TProjetoAtividadeArquivo/i.test(monitor.Classe) && eventos.some((n) => [1,3].includes(n))) {
     return { tipo: "arquivo_grupo", nome, grupo: Number(grupo), eventos };
   }
+  const regraDevolucao = /@Situacao\s*=\s*Case\s+When\s*\(\s*Coalesce\(Cnt\.Qtd_A_Devolver\s*,\s*0\)\s*=\s*0\s+And\s+Coalesce\(Cnt\.Qtd_Cntr\s*,\s*0\)\s*>\s*0\s*\)\s*Then\s+4\s+Else\s+null\s+End\b/i;
+  if (/^TLogisticaMaritimaContainer$/i.test(monitor.Classe) && regraDevolucao.test(comando) &&
+    /in\s*\(\s*'Data_Devolucao'\s*\)/i.test(comando) &&
+    /Sum\(Case When\s*\(Lmc\.Data_Devolucao Is Null\)\s*Then 1 Else 0 End\)\s+As\s+Qtd_A_Devolver/i.test(comando) &&
+    /Count\(Lmc\.IdLogistica_Maritima_Container\)\s+As\s+Qtd_Cntr/i.test(comando)) {
+    return { tipo: "devolucao_conteineres", nome };
+  }
   return { tipo: "outra_regra", nome, observacao: String(monitor.Observacao || "").trim() };
 }
 
@@ -45,12 +52,16 @@ export function avaliarCondicaoConclusao(condicao, estado) {
   return { nome: condicao.Descricao, mensagem, tipo: "outra_condicao", estado: "nao_verificada", observacao: String(condicao.Observacao || "").trim() };
 }
 
-export async function lerConfiguracaoConclusao(pool, { numero, codigo }) {
-  const pedido = () => pool.request().input("numero", sql.VarChar(40), numero).input("codigo", sql.VarChar(40), codigo);
+export async function lerConfiguracaoConclusao(pool, { numero, codigo, idTarefa }) {
+  const porId = Number.isSafeInteger(idTarefa) && idTarefa > 0;
+  const pedido = () => {
+    const req = pool.request().input("numero", sql.VarChar(40), numero);
+    return porId ? req.input("idTarefa", sql.Int, idTarefa) : req.input("codigo", sql.VarChar(40), codigo);
+  };
   const vinculo = `FROM mov_Logistica_House Lhs
     JOIN mov_Projeto_Atividade Pa ON Pa.IdProjeto_Atividade=Lhs.IdProjeto_Atividade
     JOIN cad_Tarefa Tar ON Tar.IdProjeto_Tarefa=Pa.IdProjeto_Tarefa`;
-  const filtro = `WHERE Lhs.Numero_Processo=@numero AND CAST(Tar.Codigo AS varchar(60))=@codigo`;
+  const filtro = `WHERE Lhs.Numero_Processo=@numero AND ${porId ? "Tar.IdTarefa=@idTarefa" : "CAST(Tar.Codigo AS varchar(60))=@codigo"}`;
   const tarefa = await pedido().query(`SELECT Tar.IdTarefa, Tar.Descricao, Tar.Observacao, P.Nome AS Projeto,
       Lhs.IdStatus_Processo_Logistico, Sta.Descricao AS Status
     ${vinculo}
@@ -100,18 +111,38 @@ export async function lerConfiguracaoConclusao(pool, { numero, codigo }) {
         WHERE Par.IdProjeto_Atividade=Lhs.IdProjeto_Atividade AND Arq.IdArquivo_Grupo=G.IdArquivo_Grupo) Qtd
       WHERE Lhs.Numero_Processo=@numero AND G.IdArquivo_Grupo IN (${parametros.join(",")})`)).recordset;
   }
+  let devolucao;
+  if (analisados.some((m) => m.tipo === "devolucao_conteineres")) {
+    const { recordset: [estado] } = await pool.request().input("numero", sql.VarChar(40), numero).query(`
+      SELECT COUNT(C.IdLogistica_Maritima_Container) AS Total,
+        COUNT(CASE WHEN C.IdLogistica_Maritima_Container IS NOT NULL AND C.Data_Devolucao IS NULL THEN 1 END) AS Pendentes
+      FROM mov_Logistica_House Lhs
+      LEFT JOIN mov_Logistica_Maritima_Container C ON C.IdLogistica_House = Lhs.IdLogistica_House
+      WHERE Lhs.Numero_Processo = @numero`);
+    devolucao = estado && { total: Number(estado.Total), pendentes: Number(estado.Pendentes) };
+  }
   return {
     encontrada: true, projeto: atual.Projeto, observacao: atual.Observacao,
     modoConclusao: analisados.length ? "monitor" : gatilhos.length ? "outra_atividade" : "manual",
     gatilhos,
     condicoes: condicoes.recordset.map((c) => avaliarCondicaoConclusao(c, atual)),
     monitores: analisados.map((m) => {
+      if (m.tipo === "devolucao_conteineres") return { ...m, devolucao };
       if (m.tipo !== "arquivo_grupo") return { ...m, estado: "nao_verificada" };
       const registro = arquivos.find((a) => Number(a.IdArquivo_Grupo) === m.grupo);
       return { ...m, grupoNome: registro?.Grupo || "", quantidade: registro ? Number(registro.Quantidade) : null,
         estado: !registro ? "nao_verificada" : Number(registro.Quantidade) > 0 ? "anexo_localizado" : "pendente" };
     }),
   };
+}
+
+export function orientarDevolucao({ total, pendentes }) {
+  if (!total) return { fato: "O processo está sem contêiner cadastrado. O monitor exige pelo menos um contêiner com a devolução registrada.",
+    acao: "Confira o cadastro dos contêineres antes de tratar esta pendência como devolução." };
+  if (!pendentes) return { fato: `${total === 1 ? "O único contêiner já tem" : `Os ${total} contêineres já têm`} data de devolução registrada. A condição do monitor está atendida.`,
+    acao: "Revise o disparo do monitor de conclusão. As datas de devolução já estão registradas." };
+  return { fato: `${pendentes} de ${total} ${total === 1 ? "contêiner está" : "contêineres estão"} sem data de devolução. O monitor conclui a atividade quando a última devolução é registrada.`,
+    acao: "Registre a data efetiva das devoluções que já ocorreram. Para as restantes, acompanhe a devolução antes de preencher." };
 }
 
 export function textoConfiguracaoConclusao(config) {
@@ -122,6 +153,8 @@ export function textoConfiguracaoConclusao(config) {
       const grupo = m.grupoNome ? `${m.grupoNome} (grupo ${m.grupo})` : `grupo ${m.grupo}`;
       linhas.push(`- **Conclusão automática:** anexar um arquivo classificado em **${grupo}** aos arquivos do processo. O monitor atua na inclusão ou atualização do anexo.`);
       linhas.push(m.estado === "pendente" ? `  **Falta agora:** nenhum anexo desse grupo foi encontrado neste processo.` : m.estado === "anexo_localizado" ? `  Já existe ${m.quantidade} anexo(s) desse grupo. A atividade continua com o estado informado acima; a presença do arquivo, sozinha, não comprova que o evento de conclusão foi disparado.` : "  A regra de anexo foi identificada; não consegui confirmar o grupo nos dados atuais.");
+    } else if (m.tipo === "devolucao_conteineres" && m.devolucao) {
+      linhas.push(`- **Conclusão automática por devolução:** ${orientarDevolucao(m.devolucao).fato}`);
     } else linhas.push(`- **Outro monitor de conclusão:** ${m.nome}.${m.observacao ? ` ${m.observacao}` : ""} A condição desse monitor ainda não foi avaliada nesta consulta.`);
   }
   if (!config.monitores.length) {

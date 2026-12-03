@@ -2,6 +2,7 @@ import { formatarDatasNoTexto } from "./datas";
 import { botaoDaPergunta, consultaDeAtividade } from "../server/intencaoAtividade.js";
 import { pedidoProjetoTarefas } from "../server/projetoPedido.js";
 import { pedidoFichaCliente } from "../server/pedidoFicha.js";
+import { perguntaMeuDia } from "../server/pedidoMeuDia.js";
 
 export type Receita = { nome: string; args: Record<string, unknown> };
 
@@ -209,6 +210,7 @@ function ler(): Record<string, Receita[]> {
 function semente(pergunta: string): Receita[] | null {
   const chave = chaveDa(pergunta);
   if (FIXAS[chave]) return FIXAS[chave];
+  if (perguntaMeuDia(pergunta)) return [{ nome: "meu_dia", args: {} }];
   const botao = botaoDaPergunta(chave);
   if (botao) {
     const numero = chave.match(/\b([a-z]{1,4}\d{2,6}-\d{2}(?:\s+teste)?)\b/i)?.[1]?.toUpperCase() || "";

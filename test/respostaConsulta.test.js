@@ -63,6 +63,22 @@ test('não repete a tabela e mantém blocos especiais e tabelas de outra anális
  assert.equal(semDadosRepetidos(totais,linhas),totais);
 });
 
+test('reconhece a tabela de desembarque mesmo com datas em formatos diferentes', () => {
+ const dados = [
+   { Numero_Processo: 'IA1854-26', Companhia_Transporte: 'JOELINI IND DE PRODUTOS PLASTICOS', Data_Desembarque: '2026-11-30T23:37:00Z', Destino: 'SHANGHAI - PVG', Pais_Destino: 'CHINA' },
+   { Numero_Processo: 'IA1796-26', Companhia_Transporte: 'HKTC DO BRASIL S/A', Data_Desembarque: '2026-12-02T08:00:00Z', Destino: 'BEIJING - PEK', Pais_Destino: 'CHINA' },
+ ];
+ const tabela = [
+   'Processo | Companhia de transporte | Data de desembarque | Destino | País de destino',
+   '--- | --- | --- | --- | ---',
+   '**IA1796-26** | HKTC DO BRASIL S/A | 02/12/2026 08:00 | BEIJING - PEK | CHINA',
+   'IA1854-26 | JOELINI IND DE PRODUTOS   PLASTICOS | 30/11/2026 23:37 | SHANGHAI - PVG | CHINA',
+ ].join('\n');
+ assert.equal(semDadosRepetidos(`Chegadas registradas\n\n${tabela}`, dados), 'Chegadas registradas');
+ const comDivergencia = tabela.replace('SHANGHAI - PVG', 'HONG KONG - HKG');
+ assert.equal(semDadosRepetidos(comDivergencia, dados), comDivergencia);
+});
+
 test('5000 resultados começam com 10 linhas sem perder colunas ou confundir zero e vazio',async()=>{
  let fonte=await readFile(new URL('../src/ResultadosConsulta.tsx',import.meta.url),'utf8');
  fonte=fonte.replace('"./datas"',JSON.stringify(new URL('../src/datas.ts',import.meta.url).href)).replace('"./respostaConsulta"',JSON.stringify(new URL('../src/respostaConsulta.ts',import.meta.url).href));

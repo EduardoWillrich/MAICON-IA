@@ -21,5 +21,21 @@ export function botaoDaPergunta(texto) {
 
 export function consultaDeAtividade(texto) {
   const t = normalizar(texto);
-  return /atividad/.test(t) && !botaoDaPergunta(t) && /\b(?:leia|ler|consulte|consultar|mostre|mostrar|veja|ver|diga|qual|quais|como|o que falta|o que precisa|sem alterar|sem concluir)\b/.test(t);
+  return /atividad/.test(t) && !botaoDaPergunta(t) && /\b(?:leia|ler|consulte|consultar|mostre|mostrar|veja|ver|diga|qual|quais|como|o que falta|o que precis[ao]|o que devo|o que tem que|sem alterar|sem concluir)\b/.test(t);
+}
+
+export function pedidoOrientacaoAtividades(texto, anterior) {
+  const pedido = normalizar(texto).split("\n\ntexto lido da imagem:")[0];
+  if (!consultaDeAtividade(pedido) || !/\batividades\b/.test(pedido) ||
+    !/\b(?:o que (?:falta|precis[ao]|devo|tem que)|como|quais (?:sao )?os (?:passos|requisitos))\b.*\b(?:concluir|finalizar|encerrar)\b/s.test(pedido) ||
+    /\b(?:documental|do comercial|do inside|do operacional|do financeiro|do setor)\b/.test(pedido)) return null;
+  const ultimo = normalizar(anterior);
+  const referencia = /\b(?:essas|estas|dessas|destas) atividades\b/.test(pedido) && /\b(?:atividades?|pendencias?)\b/.test(ultimo) ? ultimo : "";
+  const numeros = (valor) => [...new Set(valor.match(/\b[a-z]{1,4}\d{2,6}-\d{2}(?: teste)?\b/g) || [])];
+  const processos = numeros(pedido);
+  const citados = processos.length ? processos : numeros(referencia);
+  if (citados.length > 1) return null;
+  const recorte = (valor) => /\batrasad[ao]s?\b/.test(valor) ? "atrasadas" : /\bhoje\b/.test(valor) ? "hoje" : "abertas";
+  const escopo = recorte(pedido);
+  return { numero: citados[0]?.toUpperCase() || "", escopo: escopo === "abertas" ? recorte(referencia) : escopo };
 }

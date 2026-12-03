@@ -28,21 +28,23 @@ function redirecionaIp() {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), redirecionaIp()],
-  server: {
-    host: true,
-    port: 5174,
-    strictPort: true,
-    https,
-    allowedHosts: true,
-    hmr: false,
-    watch: {
-      ignored: ["**/server/**", "**/.env", "**/.env.*", "**/tsconfig.json", "**/tsconfig.*.json", "**/sql/**", "**/certs/**"],
+export default defineConfig(() => {
+
+  return {
+    plugins: [react(), redirecionaIp()],
+    server: {
+      host: true,
+      port: 5174,
+      strictPort: true,
+      https,
+      allowedHosts: true,
+      hmr: true,
+      headers: { "Cache-Control": "no-store" },
+      watch: {
+        ignored: ["**/.env", "**/.env.*", "**/tsconfig.json", "**/tsconfig.*.json", "**/sql/**", "**/certs/**"],
+      },
+      proxy: { "/api": "http://127.0.0.1:8787" },
     },
-    proxy: {
-      "/api": "http://127.0.0.1:8787",
-    },
-  },
-  preview: { host: true, port: 5173, https, allowedHosts: [nomeRede] },
+    preview: { host: true, port: 5173, https, allowedHosts: [nomeRede] },
+  };
 });

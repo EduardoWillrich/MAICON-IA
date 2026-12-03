@@ -291,6 +291,6 @@ export class MotorOperacoes {
 let motor;
 export function operacoesBot(executar) {
   if (!motor && !executar) throw new Error("O serviço de operações ainda não foi inicializado.");
-  if (!motor) motor = new MotorOperacoes(abrirSqlite("operacoes.sqlite"), executar);
+  if (!motor) motor = new MotorOperacoes(abrirSqlite(process.env.HC_AMBIENTE==='homologacao'?"operacoes-homologacao.sqlite":"operacoes.sqlite"), executar);
   return motor;
 }

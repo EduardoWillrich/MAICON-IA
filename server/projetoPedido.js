@@ -22,11 +22,20 @@ export function pedidoProjetoTarefas(texto) {
 
 export function pedidoProjetoDaConversa(mensagens) {
   const lista = Array.isArray(mensagens) ? mensagens : [];
-  const ultimo = String(lista.filter((item) => item?.role === "user").at(-1)?.content ?? "");
+  const perguntas = lista.filter((item) => item?.role === "user");
+  const ultimo = String(perguntas.at(-1)?.content ?? "");
   const direto = pedidoProjetoTarefas(ultimo);
   if (direto) return direto;
+  const perguntaAnterior = perguntas.at(-2)?.content;
+  if (faltaProjetoTarefas(perguntaAnterior) && /^(?:(?:modal(?:idade)?|processo)\s+)?(?:IM|IA|EM|EA|[a-z]{1,4}\d{2,6}-\d{2}(?:\s+teste)?)[.!?]*$/i.test(ultimo.trim())) {
+    return pedidoProjetoTarefas(`${perguntaAnterior}\n${ultimo}`);
+  }
   if (!RECLAMA.test(ultimo)) return null;
   const anterior = String(lista.filter((item) => item?.role === "assistant").at(-1)?.content ?? "");
   const modalidade = modalDoTexto(anterior);
   return modalidade ? { modalidade } : null;
+}
+
+export function faltaProjetoTarefas(texto) {
+  return PEDE.test(String(texto ?? "")) && !pedidoProjetoTarefas(texto);
 }

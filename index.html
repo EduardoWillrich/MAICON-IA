@@ -13,9 +13,21 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@300;400;600&display=swap"
       rel="stylesheet"
     />
+    <style>
+      #maicon-iniciando { min-height: 100svh; display: grid; place-content: center; justify-items: center; padding: 24px; box-sizing: border-box; background: #f5f6f8; color: #20242c; text-align: center; font: 16px/1.5 system-ui, sans-serif; }
+      #maicon-iniciando a { color: inherit; text-underline-offset: 3px; }
+      body:has(#maicon-iniciando) { margin: 0; }
+      @media (prefers-color-scheme: dark) { #maicon-iniciando { background: #17181c; color: #f0f1f5; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <div id="root">
+      <main id="maicon-iniciando">
+        <p id="maicon-status-inicial" role="status">Carregando o Maicon AI…</p>
+        <a href="">Recarregar o Maicon</a>
+        <noscript>Ative o JavaScript para usar o Maicon AI.</noscript>
+      </main>
+    </div>
+    <script type="module" src="/src/iniciar.ts"></script>
   </body>
 </html>

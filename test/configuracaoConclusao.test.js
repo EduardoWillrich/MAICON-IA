@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { comandoDoCadastro, analisarMonitorConclusao, avaliarCondicaoConclusao, lerConfiguracaoConclusao, textoConfiguracaoConclusao } from "../server/configuracaoConclusao.js";
+import { comandoDoCadastro, analisarMonitorConclusao, avaliarCondicaoConclusao, lerConfiguracaoConclusao, orientarDevolucao, textoConfiguracaoConclusao } from "../server/configuracaoConclusao.js";
 import { requisitosAtividade } from "../server/requisitosAtividade.js";
 import { exigirSomenteLeitura } from "../server/seguranca.js";
 
@@ -45,6 +45,31 @@ test("lê XML e identifica conclusão por anexo, ignorando monitor de cancelamen
   assert.equal(analisarMonitorConclusao({ ...monitor, Dados_Registro: monitor.Dados_Registro.replace("Then 4", "Then 6") }), null);
   assert.equal(comandoDoCadastro("<Dados_Registro><CommandText><![CDATA[Select 1 < 2]]></CommandText></Dados_Registro>"), "Select 1 < 2");
   assert.equal(comandoDoCadastro("<CommandText>Select 1 &lt; 2 &amp; 3</CommandText>"), "Select 1 < 2 & 3");
+});
+
+test("a regra de devolução verifica a condição registrada e não deduz requisitos pelo título", () => {
+  const devolucao = {
+    Classe: "TLogisticaMaritimaContainer", Descricao: "DATA DEVOLUÇÃO E DEMURRAGE",
+    Dados_Registro: `<CommandText>
+      If Cmp.value('@Nome', 'VarChar(Max)') in ('Data_Devolucao')
+      Select @Situacao = Case When (Coalesce(Cnt.Qtd_A_Devolver,0) = 0 And Coalesce(Cnt.Qtd_Cntr,0) > 0) Then 4 Else null End
+      From (Select Count(Lmc.IdLogistica_Maritima_Container) As Qtd_Cntr,
+      Sum(Case When (Lmc.Data_Devolucao Is Null) Then 1 Else 0 End) As Qtd_A_Devolver From mov_Logistica_Maritima_Container Lmc) Cnt
+    </CommandText>`,
+  };
+  assert.equal(analisarMonitorConclusao(devolucao).tipo, "devolucao_conteineres");
+  assert.equal(analisarMonitorConclusao({ ...devolucao,
+    Dados_Registro: devolucao.Dados_Registro.replace("Then 4", "And Cnt.Demurrage = 1 Then 4") }).tipo, "outra_regra");
+  assert.match(orientarDevolucao({ total: 1, pendentes: 0 }).acao, /Revise o disparo/);
+  assert.match(orientarDevolucao({ total: 2, pendentes: 1 }).fato, /1 de 2/);
+  assert.match(orientarDevolucao({ total: 0, pendentes: 0 }).fato, /sem contêiner cadastrado/);
+});
+
+test("usa a tarefa exata em processos cujo código de tarefa pode se repetir", async () => {
+  const pool = bancoFalso();
+  await lerConfiguracaoConclusao(pool, { numero: "IM2424-26", codigo: "INATIVO", idTarefa: 994 });
+  assert.match(pool.consultas[0].sql, /Tar.IdTarefa=@idTarefa/);
+  assert.deepEqual(pool.consultas[0].parametros, { numero: "IM2424-26", idTarefa: 994 });
 });
 
 test("a mensagem do cadastro não substitui a condição realmente verificada", () => {

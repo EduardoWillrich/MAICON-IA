@@ -5,6 +5,7 @@ import type { LogPdf } from "./PdfHistorico";
 import type { CadastroAtual, ChavePrimaria, EventoLog, FiltrosLog, TipoLog } from "./types";
 import { lerTokenGmail } from "./sessao";
 import { garantirEnvioGmail, renovarTokenGmail } from "./tokenGmail";
+import { consultaInteligencia } from "./consultaInteligencia";
 
 const API = "";
 
@@ -36,9 +37,11 @@ const RE_PERIODO = /\b\d{1,2}[/.-]\d{1,2}\b|\b(?:hoje|ontem|semana|m[eê]s|ano|d
 export function completarConsultaLog(args: Record<string, unknown>, pedido: string): Record<string, unknown> {
   const processos = [...new Set((pedido.toUpperCase().match(RE_PROCESSO) ?? []))];
   const comPeriodo = RE_PERIODO.test(pedido.replace(RE_PROCESSO, ""));
+  const periodoEstrito = comPeriodo || args.periodoEstrito === true;
   const base = {
     ...args,
-    ancorar: args.ancorar === true || !comPeriodo,
+    ancorar: !periodoEstrito && args.ancorar !== false,
+    periodoEstrito,
     ...(processos.length && !args.processo ? { processo: processos.join(", ") } : {}),
   };
   return completarContainers(base, pedido);
@@ -68,15 +71,13 @@ function aplicarLogPedido(args: Record<string, unknown>) {
   args.data_inicio = `${dois(Number(dia[1]))}/${dois(Number(dia[2]))}/${ano}`;
   args.data_fim = `${dois(hoje.getDate())}/${dois(hoje.getMonth() + 1)}/${hoje.getFullYear()}`;
   args.ancorar = false;
+  args.periodoEstrito = true;
 }
 
 function recortarLogPedido(lista: EventoLog[], tabela: string, pedido: string) {
   let eventos = lista.filter((evento) => !evento.tabela || evento.tabela.toLowerCase() === tabela.toLowerCase());
   const querMudanca = /\b(?:alter|mudou|mexeu)\b/i.test(pedido) && !/\binclu/i.test(pedido);
-  if (querMudanca) {
-    const mudancas = eventos.filter((evento) => evento.tipo !== 1);
-    if (mudancas.length) eventos = mudancas;
-  }
+  if (querMudanca) eventos = eventos.filter((evento) => evento.tipo !== 1);
   return [...eventos].sort((a, b) => {
     const da = new Date(a.data || a.dataInicioTransacao || 0).getTime();
     const db = new Date(b.data || b.dataInicioTransacao || 0).getTime();
@@ -165,6 +166,28 @@ export async function executarFerramentaIa(
   sinal?: AbortSignal,
   conta?: { email?: string; nome?: string; visao?: string },
 ): Promise<string> {
+  if (nome === "inteligencia_maicon") {
+    const {acao,numero,termo,dias,de,ate,modalidade,filtro,pergunta}=args;
+    let d: {
+      processo?:string;ultimo?:unknown;emTransito?:boolean;trechos?:unknown[];
+      linhas?:unknown[];tabelas?:{titulo:string;linhas:unknown[]}[];fontes?:unknown[];
+    };
+    try {
+      d=await consultaInteligencia({acao,numero,termo,dias,de,ate,modalidade,filtro,pergunta},{sinal});
+    } catch(erro) {
+      if(sinal?.aborted)throw erro;
+      return `Erro: ${erro instanceof Error?erro.message:"Consulta indisponível."}`;
+    }
+    const ferramenta=typeof acao==="string"?acao:"";
+    const link=`/inteligencia?ferramenta=${encodeURIComponent(ferramenta)}&processo=${encodeURIComponent(typeof numero==="string"?numero:"")}`;
+    if(acao==="mapa")return JSON.stringify({processo:d.processo,ultimo:d.ultimo,emTransito:d.emTransito,trechos:d.trechos?.length,link});
+    const limitar = (linhas:unknown[]) => ({linhas:linhas.slice(0,15),registrosRetornados:linhas.length});
+    return JSON.stringify({...d,
+      ...(Array.isArray(d.linhas)?limitar(d.linhas):{}),
+      tabelas:d.tabelas?.map((t:{titulo:string;linhas:unknown[]})=>({...t,...limitar(t.linhas)})),
+      fontes:d.fontes?.slice(0,10),link,
+    });
+  }
   const funcoesProntas = new Set([
     "tarefa_bot", "rotina_bot", "painel_excecoes", "regras_bot",
     "resumo_processo",
@@ -222,6 +245,7 @@ export async function executarFerramentaIa(
         funcao: nome,
         args,
         pergunta: String(args.perguntaOriginal || ""),
+        perguntaAnterior: args.perguntaAnterior,
         email: conta?.email,
         nome: conta?.nome,
         visao: conta?.visao,
@@ -394,7 +418,7 @@ export async function executarFerramentaIa(
     const resp = await fetch(`${API}/api/sql`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sql: texto(args.sql), pergunta: texto(args.pergunta), previa: Boolean(args.previa), email: conta?.email, nome: conta?.nome, visao: conta?.visao, conversaId: conversaDaConsulta() }),
+      body: JSON.stringify({ sql: texto(args.sql), pergunta: texto(args.pergunta), perguntaAnterior: args.perguntaAnterior, previa: Boolean(args.previa), email: conta?.email, nome: conta?.nome, visao: conta?.visao, conversaId: conversaDaConsulta() }),
       signal: sinal,
     });
     const dados = await resp.json();
@@ -438,6 +462,7 @@ export async function executarFerramentaIa(
     return "Não há uma consulta aberta na tela. Peça o processo, a tabela ou o período direto na conversa.";
   }
   if (nome === "consultar_log") {
+    logPendente = null;
     const { colunasDaTabela, NOMES_TABELAS } = await import("./dicionario");
     aplicarLogPedido(args);
     const tabela = NOMES_TABELAS.find((t) => t.toLowerCase() === texto(args.tabela).toLowerCase());
@@ -457,7 +482,9 @@ export async function executarFerramentaIa(
       tabela,
       tipo,
       ancorar: args.ancorar === true,
+      periodoEstrito: args.periodoEstrito === true,
       processo: texto(args.processo) || undefined,
+      campoAlterado: texto(args.campoAlterado) || undefined,
       chaves: [
         {
           ...novaChave(),
@@ -479,6 +506,8 @@ export async function executarFerramentaIa(
     const cadastro = normalizarCadastro(dados.cadastroAtual);
     logPendente = {
       eventos: lista,
+      campo: filtros.campoAlterado,
+      limitado: dados.limitado === true,
       titulo: identificacao(filtros.tabela, filtros.chaves, lista),
       periodo: `${isoParaBr(dados.periodo?.inicio ?? filtros.dataInicio) || "—"} a ${isoParaBr(dados.periodo?.fim ?? filtros.dataTermino) || "hoje"}`,
     };

@@ -1,6 +1,8 @@
-﻿import { useEffect, useRef, useState, type ReactNode } from "react";
+﻿import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useMemo } from "react";
 import { RespostaTexto as TextoResposta, CabecalhoResposta } from "./RespostaTexto";
 import { IconeAcaoResposta } from "./IconeAcaoResposta";
+import {IconeTransporte} from './IconeTransporte';
 import { PensandoResposta } from "./PensandoResposta";
 import { ResultadosConsulta as ListaConsulta } from "./ResultadosConsulta";
 import { semDadosRepetidos, usarTabelaConsulta, linhasDaLista } from "./respostaConsulta";
@@ -24,11 +26,25 @@ import {
   type SecaoRelatorio,
 } from "./pdfRelatorio";
 import { calculosDaConsulta, guardarReceita, linhasDaConsulta, receitaSalva, textoDaConsulta, type Receita } from "./receitasIa";
+import { perguntaAtrasosDaCarteira, perguntaMeusProcessosAbertos } from "../shared/pedidoProcessosAbertos.js";
+import { agenteDoPedido, nomesDosAgentes, type AgenteIa } from "../shared/agentesIa.js";
+import { pedidoOrientacaoAtividades } from "../server/intencaoAtividade.js";
 import { InicioPainel } from "./InicioPainel";
+import { ResumoProcessosChat } from "./ResumoProcessosChat";
+import { PainelInteligencia } from "./PainelInteligencia";
+import { CerebroIa, IconeCerebro } from "./CerebroIa";
+import { ModelosImpressao } from "./ModelosImpressao";
+import { PermissoesInteligenciaConta, PreviaAcessoConta, usePreviaAcessoConta } from "./PreviaAcessoConta";
 import { AvaliacaoResposta } from "./AvaliacaoResposta";
 import { garantirEnvioGmail, renovarTokenGmail } from "./tokenGmail";
 import { SqlDestaque } from "./SqlDestaque";
-import { DiaCard, LogCard, PainelTiCard, diaDoTexto, logDoTexto, painelDoTexto } from "./PainelTi";
+import { DiaCard, LogCard, PainelTiCard, diaDoTexto, explicarLog, logDoTexto, painelDoTexto } from "./PainelTi";
+import { resumoDoDia } from "./resumoDoDia";
+import { pedidoConferenciaFaturamento, textoConferencia, type ResultadoConferencia } from "../server/porte/conferenciaFaturamento.js";
+import { consultaInteligencia } from "./consultaInteligencia";
+import { pedidoOperacional } from "../shared/pedidosOperacionais.js";
+import { faltaProjetoTarefas } from "../server/projetoPedido.js";
+import { agruparTransacoes, LogProcesso, recortarHistorico, referenciaEventoLog, ResumoLogTexto, type AlertaCampoLog } from "./LogProcesso";
 import { completarConsultaLog } from "./ferramentasIa";
 import { formatarDataHora, formatarDatasNoTexto } from "./datas";
 import { baixarPdfProposta } from "./pdfProposta";
@@ -131,22 +147,28 @@ function PreviaRelatorio({
   );
 }
 
-const IAS_CONSUMO = ["google", "openrouter"] as const;
+const IAS_CONSUMO = ["openai", "google", "openrouter"] as const;
 type IaConsumo = (typeof IAS_CONSUMO)[number];
 const ROTULO_CONSUMO: Record<IaConsumo, { nome: string; aba: string; texto: string }> = {
+  openai: {
+    nome: "GPT-5.4",
+    aba: "OpenAI",
+    texto: "Histórico de consumo do GPT-5.4 pela API da OpenAI.",
+  },
   google: {
     nome: "Gemini 3.5 Flash-Lite",
     aba: "Google",
-    texto: "Pedidos de hoje no Gemini 3.5 Flash-Lite, o único modelo do chat. O dia zera à meia-noite da Califórnia.",
+    texto: "Histórico de consumo do Gemini 3.5 Flash-Lite.",
   },
   openrouter: {
-    nome: "OpenRouter",
+    nome: "Nemotron 3.5 Lightning",
     aba: "OpenRouter",
-    texto: "Saldo da chave. O chat não usa o OpenRouter.",
+    texto: "Consumo do Nemotron 3.5 Lightning gratuito pelo OpenRouter.",
   },
 };
 
 type SaldoIa = {
+  openai?: { ativo: boolean; pedidos: number; tokens: number };
   google: { pedidos: number; limite: number; restam: number; tokens: number };
   openrouter: {
     ativo: boolean;
@@ -177,7 +199,13 @@ function PainelSaldo({ saldo }: { saldo: SaldoIa | null }) {
           {google?.tokens ? ` · ${numeroTokens(google.tokens)} tokens` : ""}
         </small>
       </article>
-      <article>
+      {saldo?.openai?.ativo ? (
+        <article>
+          <span>OpenAI · consultas</span>
+          <strong>{numeroTokens(saldo.openai.pedidos)}</strong>
+          <small>{numeroTokens(saldo.openai.tokens)} tokens registrados</small>
+        </article>
+      ) : <article>
         <span>OpenRouter · ainda temos</span>
         <strong>{reserva?.restante == null ? "—" : dinheiro(reserva.restante)}</strong>
         <small>
@@ -185,7 +213,7 @@ function PainelSaldo({ saldo }: { saldo: SaldoIa | null }) {
           {reserva?.teto != null ? ` de ${dinheiro(reserva.teto)}` : ""}
           {reserva?.limite != null ? ` · grátis ${numeroTokens(reserva.pedidos)} de ${numeroTokens(reserva.limite)}, restam ${numeroTokens(reserva.restam || 0)}` : ""}
         </small>
-      </article>
+      </article>}
     </div>
   );
 }
@@ -299,8 +327,57 @@ function formatarDuracao(ms: number): string {
   return resto ? `${minutos} min ${resto} s` : `${minutos} min`;
 }
 
+type OpcaoProcedimento = { id: string; titulo: string; versao: string };
+
+function rotuloProcedimento({ titulo, versao }: OpcaoProcedimento) {
+  return versao ? `${titulo} · versão ${versao}` : titulo;
+}
+
+function OpcoesProcedimentos({ opcoes, bloqueadas, onSelecionar }: {
+  opcoes: OpcaoProcedimento[];
+  bloqueadas: boolean;
+  onSelecionar: (opcao: OpcaoProcedimento) => void;
+}) {
+  const limite = 5;
+  const restantes = opcoes.length - limite;
+  const lista = (itens: OpcaoProcedimento[]) => (
+    <ul className="chat-procedimentos-lista" aria-label="Procedimentos disponíveis">
+      {itens.map((opcao) => (
+        <li key={opcao.id}>
+          <button type="button" disabled={bloqueadas} onClick={() => onSelecionar(opcao)}>
+            <span className="chat-procedimento-icone"><Icone nome="fichaProcesso" tamanho={17} /></span>
+            <span className="chat-procedimento-titulo">{opcao.titulo}</span>
+            {opcao.versao && <small>Versão {opcao.versao}</small>}
+            <span className="chat-procedimento-seta" aria-hidden="true" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="chat-procedimentos">
+      {lista(opcoes.slice(0, limite))}
+      {restantes > 0 && (
+        <details>
+          <summary>Ver mais {restantes} {restantes === 1 ? "procedimento" : "procedimentos"}</summary>
+          {lista(opcoes.slice(limite))}
+        </details>
+      )}
+    </div>
+  );
+}
+
+function CopiarResposta({ copiada, onCopiar }: { copiada: boolean; onCopiar: () => void }) {
+  const rotulo = copiada ? "Copiado" : "Copiar resposta";
+  return (
+    <button type="button" className="chat-ver-consulta chat-copiar-resposta" title={rotulo} aria-label={rotulo} onClick={onCopiar}>
+      <IconeAcaoResposta nome={copiada ? "copiado" : "copiar"} />
+    </button>
+  );
+}
+
 type Mensagem =
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; procedimentos?: boolean; procedimentoId?: string }
   | {
       role: "assistant";
       content: string;
@@ -312,6 +389,9 @@ type Mensagem =
       log?: LogPdf;
       excel?: boolean;
       pedidoRelatorio?: boolean;
+      procedimentos?: boolean;
+      opcoesProcedimentos?: OpcaoProcedimento[];
+      procedimentoArquivado?: boolean;
       previa?: { sql: string; colunas: string[]; linhas: string[][] };
     }
   | { role: "tool"; tool_call_id: string; content: string };
@@ -334,7 +414,18 @@ const SUGESTOES_COMERCIAL: { titulo: string; descricao: string; pergunta: string
   { titulo: "Followup", descricao: "Modelo pronto para o cliente, com a rota e os acompanhamentos.", pergunta: "Monte o followup do processo {processo}, com os acompanhamentos, no modelo pronto para baixar.", icone: "relatorio" },
 ];
 
-const SUGESTOES_SETOR: Record<string, { titulo: string; descricao: string; pergunta: string; icone: keyof typeof ICONES }[]> = {
+const SUGESTOES_SETOR: Record<string, { titulo: string; descricao: string; pergunta: string; icone: keyof typeof ICONES; acaoInteligencia?: string }[]> = {
+  qualidade: [
+    { titulo: "Procedimentos", descricao: "Veja os documentos disponíveis no Sirius.", pergunta: "Onde encontro os procedimentos?", icone: "fichaProcesso" },
+    { titulo: "Padrões de qualidade", descricao: "Consulte os critérios e as orientações disponíveis.", pergunta: "Quais são os padrões de qualidade?", icone: "resumoProcesso" },
+    { titulo: "Não conformidade", descricao: "Consulte as orientações para registro e tratamento.", pergunta: "Como tratar uma não conformidade?", icone: "pendencias" },
+  ],
+  pricing: [
+    { titulo: "Buscar ofertas", descricao: "Consulte a carteira por cliente, origem, destino ou transportadora.", pergunta: "Mostre minhas ofertas registradas no HeadCargo por ordem de proposta mais recente, com rota, transportadora, situação e validade.", icone: "proposta" },
+    { titulo: "Ofertas a vencer", descricao: "Veja as ofertas ativas que vencem nos próximos dias.", pergunta: "Quais ofertas ativas da minha carteira vencem hoje ou nos próximos 7 dias?", icone: "prazos" },
+    { titulo: "Comparar ofertas", descricao: "Confira taxas em cada moeda, trânsito cotado e free time.", pergunta: "Quero comparar taxas, trânsito, validade e free time de até três ofertas do HeadCargo. Peça os códigos exatos se eu ainda não informei.", icone: "taxasProcesso" },
+    { titulo: "Oferta × embarque", descricao: "Confira divergências de carga, rota e equipamentos.", pergunta: "Compare a oferta com o embarque no HeadCargo. Se eu não informei o processo, pergunte o número.", icone: "divergencias", acaoInteligencia: "oferta_embarque" },
+  ],
   inside: SUGESTOES_COMERCIAL,
   comercial: SUGESTOES_COMERCIAL,
   operacional: [
@@ -386,6 +477,7 @@ const SUGESTOES_SETOR: Record<string, { titulo: string; descricao: string; pergu
     { titulo: "Divergências", descricao: "Desembarque deste ano com 15 dias ou mais de diferença da previsão.", pergunta: "Quais processos deste ano têm o desembarque real muito diferente da previsão?", icone: "divergencias" },
   ],
   financeiro: [
+    { titulo: "Conferir antes de faturar", descricao: "Veja quais taxas precisam de revisão e a diferença em cada moeda.", pergunta: "O que preciso revisar antes de faturar o processo {processo}?", icone: "taxasProcesso", acaoInteligencia: "custos" },
     { titulo: "Meu dia", descricao: "O que está pendente no seu nome: atrasado, hoje e a semana.", pergunta: "Como está o meu dia?", icone: "meudia" },
     { titulo: "Painel do mês", descricao: "Comissões, taxas e prazos dos próximos 7 dias.", pergunta: "Monte o painel financeiro deste mês, com valores.", icone: "painelMes" },
     { titulo: "Gráfico", descricao: "Linha das faturas do processo, com valor e data.", pergunta: "Me mostre em um gráfico de linhas as faturas de um processo, com número, valor e data. Se eu não informei o número, pergunte qual processo.", icone: "graficoLinha" },
@@ -412,10 +504,6 @@ const SUGESTOES_SETOR: Record<string, { titulo: string; descricao: string; pergu
     { titulo: "Projeto do processo", descricao: "O fluxo de tarefas do processo informado.", pergunta: "Leia o projeto de tarefas de um processo. Se eu não informei o número, pergunte qual processo.", icone: "fichaProcesso" },
     { titulo: "Monitoramentos", descricao: "Campos que o monitoramento observa e quando dispara.", pergunta: "Quais são os monitoramentos de campo deste projeto? Se eu não disse o modal nem o processo, pergunte qual.", icone: "Monitoramento" },
     { titulo: "Gatilhos", descricao: "O que acontece quando a atividade muda de situação.", pergunta: "Quais são os gatilhos das atividades deste projeto? Se eu não disse o modal nem o processo, pergunte qual.", icone: "divergencias" },
-    { titulo: "Preencher campo", descricao: "Manda o bot digitar um campo no processo teste, sem gravar no banco.", pergunta: "Mande o bot preencher um campo numa atividade do processo teste. Se faltar o processo, o código, o campo ou o valor, pergunte só o que falta.", icone: "camposLivres" },
-    { titulo: "Concluir atividade", descricao: "Manda o bot concluir uma atividade do processo teste.", pergunta: "Mande o bot concluir uma atividade do processo teste. Se faltar o processo ou o código, pergunte só o que falta.", icone: "check" },
-    { titulo: "Restaurar atividade", descricao: "Manda o bot restaurar uma atividade inativa ou concluída do processo teste.", pergunta: "Mande o bot restaurar uma atividade do processo teste. Se faltar o processo ou o código, pergunte só o que falta.", icone: "check" },
-    { titulo: "Aprendizado do bot", descricao: "Comandos que a Maicon já enviou ao bot.", pergunta: "O que o bot já aprendeu dos comandos que você enviou?", icone: "memoria" },
   ],
 };
 
@@ -690,6 +778,7 @@ function Icone({ nome, tamanho = 18 }: { nome: keyof typeof ICONES; tamanho?: nu
 }
 
 const ROTULO_FERRAMENTA: Record<string, string> = {
+  pricing_headcargo: "Consultando ofertas no HeadCargo",
   buscar_tabelas: "Procurando tabelas",
   listar_colunas: "Lendo colunas da tabela",
   consultar_log: "Consultando o log",
@@ -937,7 +1026,7 @@ function perguntaComProcesso(pergunta: string, anteriores: Mensagem[]): string {
   return pergunta;
 }
 
-function etapaDaRodada(historico: Mensagem[], relatorio: boolean, sqlAprovado: string) {
+function etapaDaRodada(historico: Mensagem[], mostrarPrevia: boolean, sqlAprovado: string) {
   const rodada = trechoDaPergunta(historico);
   let nome = "";
   let conteudo = "";
@@ -953,7 +1042,7 @@ function etapaDaRodada(historico: Mensagem[], relatorio: boolean, sqlAprovado: s
   }
   const sqlOk = nome === "executar_sql" && Boolean(conteudo) && !conteudo.startsWith("Erro:");
   if (sqlAprovado) return sqlOk ? "resposta" : "relatorio";
-  if (relatorio) return "previa";
+  if (mostrarPrevia) return "previa";
   if (sqlOk) return "resposta";
   return "consulta";
 }
@@ -1307,6 +1396,14 @@ function periodoPedido(texto: string): { inicio: string; fimExclusivo?: string }
     return { inicio: diaAnterior(fimExclusivo), fimExclusivo };
   }
   const hoje = hojeIsoBrasil();
+  const desde = texto.match(/\bdesde\s+(domingo|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado)\b/i)?.[1];
+  if (desde) {
+    const dias = ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"];
+    const dia = dias.indexOf(desde.toLowerCase().normalize("NFD").replace(/\p{M}/gu, ""));
+    const data = new Date(`${hoje}T00:00:00Z`);
+    data.setUTCDate(data.getUTCDate() - (data.getUTCDay() - dia + 7) % 7);
+    return { inicio: data.toISOString().slice(0, 10), fimExclusivo: diaSeguinte(hoje) };
+  }
   const [anoHoje, mesHoje] = hoje.split("-").map(Number);
   if (/\bsemana\s+passada\b/i.test(texto)) {
     const [ano, mes, dia] = hoje.split("-").map(Number);
@@ -1440,7 +1537,48 @@ function pedeFichaDoProcesso(texto: string) {
 }
 
 function pedeLog(texto: string) {
-  return /quem (?:inclu|alter|excl|mud|lan[cç]|cri|apag|cadastr|mexeu)|hist[oó]rico|\blogs?\b|antes e depois|mudan[cç]a|altera[cç]|\bid\s?\d{3,}|\bid_?(?:logistica|projeto|tarefa|atividade|pessoa|acompanhamento)\w*/i.test(texto);
+  return /quem (?:inclu|alter|excl|mud|lan[cç]|cri|apag|cadastr|mexeu)|o que mudou|linha do tempo|hist[oó]rico|\blogs?\b|antes e depois|mudan[cç]a|altera[cç]|\bid\s?\d{3,}|\bid_?(?:logistica|projeto|tarefa|atividade|pessoa|acompanhamento)\w*/i.test(texto);
+}
+
+function pedeLogGeral(texto: string) {
+  return /\blogs?\s+(?:geral|recentes?|do\s+(?:ti|sistema|banco)|de\s+todos)|\blogs?\s+(?:das|dos)\s+[uú]ltim[oa]s|\blogs?\s+(?:por\s+usu[aá]rio|de\s+usu[aá]rio)|\bquem mais gravou log/i.test(texto);
+}
+
+function pedeReusarLog(texto: string) {
+  const pedido = texto.replace(/\s+em\s+(?:texto(?:\s+corrido|\s+explicativo)?|palavras\s+simples)\b/gi, "")
+    .replace(/^(?:fa[çc]a|fa[sz])\s+(?:um\s+)?resumo\s+d[eo]\s+/i, "resuma o ").trim();
+  return pedeResumoDaResposta(pedido) || /^(?:(?:me\s+)?(?:resum[ae]|resumir|explique|explica|mostr[ae]|mostrar|format[ae]|formatar|reexib[ae])\s+)?(?:esse|este|o)\s+(?:log|hist[oó]rico)(?:\s+(?:pra|para)\s+mim)?[.!? ]*$/i.test(pedido);
+}
+
+function pedeResumoDoLog(texto: string) {
+  return pedeResumoDaResposta(texto) || (/\b(?:logs?|hist[oó]rico)\b/i.test(texto) &&
+    /\b(?:resum\w*|expliqu\w*|explica\w*|em texto|texto corrido|palavras simples)\b/i.test(texto));
+}
+
+const SUGESTOES_LOG = [
+  { rotulo: "Quem mudou o vendedor?", pergunta: "Quem mudou o vendedor do processo", icone: "ContaIA" },
+  { rotulo: "Filtrar o histórico", pergunta: "Mostre o log do processo", icone: "busca" },
+  { rotulo: "Ver por salvamento", pergunta: "Mostre o log agrupado por salvamento do processo", icone: "LogProcesso" },
+  { rotulo: "Comparar desde segunda", pergunta: "Compare as alterações do processo desde segunda", icone: "prazos" },
+  { rotulo: "Imprimir recorte", pergunta: "Quero imprimir o log do processo", icone: "fichaProcesso" },
+  { rotulo: "Acompanhar campos", pergunta: "Quero acompanhar campos do log do processo", icone: "Monitoramento" },
+] as const;
+
+const PEDIR_PROCESSO_LOG = "Qual processo você quer consultar? Informe o número, como IM5944-26.";
+const compararLog = (texto: string) => /\bcompar\w*|antes e depois|o que mudou.*\b(?:desde|entre)\b/i.test(texto);
+const configurarAlertasLog = (texto: string) => /\bacompanhar campos\b|\b(?:configur\w*|ativ\w*)\s+alertas\b/i.test(texto);
+
+function campoPedidoDoLog(pedido: string) {
+  const campos = [
+    [/\bvendedor\b/i, "IdVendedor"],
+    [/\bimportador\b/i, "IdImportador"],
+    [/\bcliente\b/i, "IdCliente"],
+    [/\b(?:status|situa[cç][aã]o)(?:\s+do processo)?\b/i, "IdStatus_Processo_Logistico"],
+    [/\bprevis[aã]o\s+de\s+chegada(?:\s+do\s+navio)?\b/i, "Data_Previsao_Chegada_Navio"],
+    [/\bprevis[aã]o\s+de\s+entrega\b/i, "Data_Previsao_Entrega"],
+  ] as const;
+  const encontrados = campos.filter(([regra]) => regra.test(pedido));
+  return encontrados.length === 1 ? encontrados[0][1] : "";
 }
 
 function pedidoSemProcesso(texto: string) {
@@ -1519,6 +1657,10 @@ function processosDoTexto(texto: string): string[] {
   return [...new Set((texto.toUpperCase().match(/\b[A-Z]{1,4}\d{2,6}-\d{2}\b/g) ?? []))].slice(0, 3);
 }
 
+function processosDoLog(texto: string) {
+  return [...new Set([...texto.matchAll(/\b[A-Z]{1,4}\d{2,6}-\d{2}(?:\s+teste\b)?/gi)].map(([numero]) => processoCitado(numero)))];
+}
+
 function numerosContainer(texto: string): string[] {
   return [...new Set((texto.toUpperCase().match(/\b[A-Z]{4}\d{7}\b/g) ?? []))].slice(0, 40);
 }
@@ -1548,28 +1690,34 @@ function idsTaxa(texto: string): string[] {
 }
 
 function argsLogDosIds(ids: string[], pedido: string) {
-  const ano = new Date().getFullYear();
-  const hoje = new Date();
-  const dois = (n: number) => String(n).padStart(2, "0");
-  const hojeBr = `${dois(hoje.getDate())}/${dois(hoje.getMonth() + 1)}/${ano}`;
-  const periodo = periodoPedido(pedido);
+  const hoje = hojeIsoBrasil();
+  const ano = hoje.slice(0, 4);
+  const ultimosDias = Number(pedido.match(/(?:^|\s)[uú]ltimos\s+(\d{1,4})\s+dias?\b/i)?.[1]);
+  const periodo = ultimosDias > 0 ? {
+    inicio: new Date(Date.parse(`${hoje}T00:00:00Z`) - (ultimosDias - 1) * 86400000).toISOString().slice(0, 10),
+    fimExclusivo: diaSeguinte(hoje),
+  } : periodoPedido(pedido);
   const br = (iso: string) => {
     const [a, m, d] = iso.split("-");
     return `${d}/${m}/${a}`;
   };
   const fimExclusivo = periodo?.fimExclusivo;
-  const fim = fimExclusivo
-    ? br(new Date(Date.parse(`${fimExclusivo}T00:00:00Z`) - 86400000).toISOString().slice(0, 10))
-    : hojeBr;
+  const fim = br(fimExclusivo ? diaAnterior(fimExclusivo) : hoje);
+  const tipos = [
+    /\binclu(?:iu|s(?:ão|ao|ões|oes))\b|\bquem (?:criou|cadastrou)\b/i,
+    /\bexclu(?:iu|s(?:ão|ao|ões|oes))\b|\bquem apagou\b/i,
+    /\batualiza(?:ção|cao|ções|coes)\b|\b(?:alterou|atualizou)\b/i,
+  ].map((padrao, i) => padrao.test(pedido) ? i + 1 : 0).filter(Boolean);
   return {
     tabela: "mov_Logistica_Maritima_Container",
     campo_chave: "IdLogistica_Maritima_Container",
     valores: ids.join(", "),
     data_inicio: periodo ? br(periodo.inicio) : `01/01/${ano}`,
     data_fim: fim,
-    tipo: /inclu/i.test(pedido) ? 1 : 0,
-    ancorar: !periodoPedido(pedido),
-    processo: [...new Set(pedido.toUpperCase().match(RE_PROCESSO) ?? [])].join(", "),
+    tipo: tipos.length === 1 ? tipos[0] : 0,
+    ancorar: !periodo,
+    periodoEstrito: Boolean(periodo),
+    processo: processosDoLog(pedido).join(", "),
   };
 }
 
@@ -1577,13 +1725,11 @@ function argsLogDosContainers(numeros: string[], pedido: string) {
   return { ...argsLogDosIds(numeros, pedido), campo_chave: "Number", valores: numeros.join(", ") };
 }
 
-const RE_PROCESSO = /\b[A-Z]{1,4}\d{2,6}-\d{2}\b/g;
-
 function restringirAoProcesso(log: LogPdf, pedido: string): LogPdf {
-  const processos = [...new Set((pedido.toUpperCase().match(RE_PROCESSO) ?? []))];
+  const processos = processosDoLog(pedido);
   if (!processos.length) return log;
   const eventos = log.eventos.filter((evento) => {
-    const proc = (evento.numeroProcesso ?? "").toUpperCase();
+    const proc = processoCitado(evento.numeroProcesso ?? "");
     return !proc || processos.includes(proc);
   });
   return eventos.length === log.eventos.length ? log : { ...log, eventos };
@@ -1713,7 +1859,9 @@ function indiceDaPergunta(lista: Mensagem[], titulo: string) {
 
 function blocosDaConversa(mensagens: Mensagem[]) {
   const chamadas = new Map<string, ChamadaFerramenta>();
-  const blocos: { mensagem: Exclude<Mensagem, { role: "tool" }>; consultas: string[]; linhas: Record<string, unknown>[]; calculos: string; encartes: string[] }[] = [];
+  const blocos: { mensagem: Exclude<Mensagem, { role: "tool" }>; consultas: string[]; linhas: Record<string, unknown>[]; calculos: string; encartes: string[]; agente?: AgenteIa }[] = [];
+  let anterior = "";
+  let agente: AgenteIa | null = null;
   let pendentes: string[] = [];
   let linhasPendentes: Record<string, unknown>[] = [];
   let calculosPendentes = "";
@@ -1738,6 +1886,10 @@ function blocosDaConversa(mensagens: Mensagem[]) {
     }
     if (!mensagem.content.trim()) continue;
     if (mensagem.role === "user" && pedidoInterno(mensagem.content)) continue;
+    if (mensagem.role === "user") {
+      agente = agenteDoPedido(mensagem.content, anterior);
+      if (!agente || agenteDoPedido(mensagem.content)) anterior = mensagem.content;
+    }
     const ultima = pendentes.at(-1);
     blocos.push({
       mensagem,
@@ -1745,6 +1897,7 @@ function blocosDaConversa(mensagens: Mensagem[]) {
       linhas: mensagem.role === "assistant" ? linhasPendentes : [],
       calculos: mensagem.role === "assistant" ? calculosPendentes : "",
       encartes: mensagem.role === "assistant" ? encartesPendentes : [],
+      agente: mensagem.role === "assistant" ? agente ?? undefined : undefined,
     });
     if (mensagem.role === "assistant") {
       pendentes = [];
@@ -1908,20 +2061,26 @@ function Grafico({ texto }: { texto: string }) {
     valor: teto * passo,
     bottom: passo * 100,
   }));
-  const resumo = [
-    ["Menor", textoDoValor(menor, moeda), "baixo"],
-    ["Média", textoDoValor(media, moeda), ""],
-    ["Maior", textoDoValor(maior, moeda), "alto"],
-  ];
+  const resumo = itens.length <= 3
+    ? itens.map((item) => ({
+        rotulo: item.nome,
+        valor: textoDoValor(item.valor, moeda),
+        faixa: faixaDoValor(item.valor, menor, maior),
+      }))
+    : [
+        { rotulo: "Menor", valor: textoDoValor(menor, moeda), faixa: "low" },
+        { rotulo: "Média", valor: textoDoValor(media, moeda), faixa: "mid" },
+        { rotulo: "Maior", valor: textoDoValor(maior, moeda), faixa: "high" },
+      ];
   return (
     <figure className="chat-grafico">
       {titulo ? <h3 className="chat-grafico-titulo">{titulo}</h3> : null}
       <p className="chat-grafico-sub">{itens.length === 1 ? (linha ? "1 fatura" : moeda ? "1 preço" : "1 ponto") : `${itens.length} ${linha ? "faturas" : moeda ? "preços" : "pontos"}`}</p>
       <div className="chat-grafico-stats">
-        {resumo.map(([rotulo, valor, faixa]) => (
-          <div key={rotulo} className={faixa ? `chat-grafico-stat ${faixa}` : "chat-grafico-stat"}>
-            <span>{rotulo}</span>
-            <strong>{valor}</strong>
+        {resumo.map((item) => (
+          <div key={item.rotulo} className={`chat-grafico-stat ${item.faixa}`}>
+            <span>{item.rotulo}</span>
+            <strong>{item.valor}</strong>
           </div>
         ))}
       </div>
@@ -2080,11 +2239,7 @@ function meioDaRota(processo: string, meio?: string) {
 
 function MarcaRota({ meio }: { meio: string }) {
   const nome = meio === "aviao" ? "aviao" : meio === "caminhao" ? "caminhao" : "navio";
-  return (
-    <svg className="chat-rota-icone" viewBox="0 0 24 24" width="22" height="22" aria-hidden>
-      <path fill="currentColor" d={ICONES[nome]} />
-    </svg>
-  );
+  return <IconeTransporte meio={nome}/>;
 }
 
 function codigoCurto(valor: string) {
@@ -2347,18 +2502,18 @@ function RotaCard({ bruto, completo = false }: { bruto: string; completo?: boole
             ) : null}
           </header>
           {trechos.length ? (
-            <div className="trechos">
+            <div className="trechos"><div className="rota-secao-titulo"><span>ACOMPANHAMENTO DA VIAGEM</span><span>{trechos.length} {trechos.length===1?'etapa':'etapas'}</span></div>
               {trechos.map((trecho, indice) => {
                 const origem = completo ? trecho.origemTitulo || trecho.origem || "" : trecho.origemLivre ? trecho.origem || "" : codigoCurto(trecho.origem || "");
                 const destino = completo ? trecho.destinoTitulo || trecho.destino || "" : trecho.destinoLivre ? trecho.destino || "" : codigoCurto(trecho.destino || "");
                 const datas = trecho.datas?.filter((item) => item.valor) ?? [];
                 const lista = datas.length ? datas : trecho.quando ? [{ rotulo: "Data", valor: trecho.quando }] : [];
                 return (
-                  <section key={`${trecho.origem}-${trecho.destino}-${indice}`} className="trecho">
+                  <section key={`${trecho.origem}-${trecho.destino}-${indice}`} className={`trecho trecho-${trecho.estado||'previsto'}`}>
                     <span className="trecho-icone">
                       <MarcaRota meio={meioDaRota(dados.processo || "", trecho.meio)} />
                     </span>
-                    <div className="trecho-tipo">{trecho.papel || "Trecho"}</div>
+                    <div className="trecho-tipo"><span>ETAPA {String(indice+1).padStart(2,'0')}</span>{trecho.papel || "Trecho"}</div>
                     <div className="rota" title={`${trecho.origemTitulo || trecho.origem || "—"} → ${trecho.destinoTitulo || trecho.destino || "—"}`}>
                       <b>{origem || "—"}</b>
                       <span className="seta" aria-hidden>→</span>
@@ -2377,7 +2532,7 @@ function RotaCard({ bruto, completo = false }: { bruto: string; completo?: boole
                           );
                         })}
                       </dl>
-                    ) : null}
+                    ) : <p className="rota-sem-datas">Datas deste trecho ainda não informadas no HeadCargo.</p>}
                   </section>
                 );
               })}
@@ -3749,8 +3904,9 @@ function RelacionamentoGrupos({ intro, grupos }: { intro: string; grupos: { nive
   );
 }
 
-function Markdown({
+export function Markdown({
   texto: bruto,
+  pergunta = "",
   ocultarSql = false,
   textoCorrido = false,
   semStatus = false,
@@ -3759,6 +3915,7 @@ function Markdown({
   abrirHeadCargo = false,
 }: {
   texto: string;
+  pergunta?: string;
   ocultarSql?: boolean;
   textoCorrido?: boolean;
   semStatus?: boolean;
@@ -3773,11 +3930,11 @@ function Markdown({
   if (projetoTarefas) return <ProjetoTarefasCard lista={projetoTarefas} />;
   const partes: { tipo: "md" | "grafico" | "email" | "rota" | "encarte" | "sites" | "modelo"; texto: string }[] = [];
   const normal = normalizarCartoes(texto);
+  const dia = diaDoTexto(normal);
+  if (dia) return textoCorrido ? <TextoResposta texto={resumoDoDia(dia, pergunta)} /> : <DiaCard dia={dia} pergunta={pergunta} abrirHeadCargo={abrirHeadCargo} />;
   if (textoCorrido) {
     return normal ? <TextoResposta texto={ocultarSql ? semSql(normal) : normal} /> : null;
   }
-  const dia = diaDoTexto(normal);
-  if (dia) return <DiaCard dia={dia} abrirHeadCargo={abrirHeadCargo} />;
   const painel = painelDoTexto(normal);
   if (painel && !/\|[^\n]+\|/.test(normal)) return <PainelTiCard painel={painel} />;
   const log = logDoTexto(normal);
@@ -4021,13 +4178,19 @@ function logEmbutido(resultado: string): LogPdf | null {
   }
 }
 
-function cartaoDoHistorico(log: LogPdf) {
-  const eventos = log.eventos.filter(
+function eventosDoHistorico(log: LogPdf) {
+  const data = (evento: LogPdf["eventos"][number]) => Date.parse(evento.data || evento.dataInicioTransacao || evento.dataTerminoTransacao) || 0;
+  return log.eventos.filter(
     (evento) => evento.tipo === 1 || evento.tipo === 2 || camposQueMudaram(evento).length > 0,
-  );
-  const amostra = eventos.slice(0, 8);
+  ).sort((a, b) => data(b) - data(a));
+}
+
+function cartaoDoHistorico(log: LogPdf, limite = 8) {
+  const eventos = agruparTransacoes(eventosDoHistorico(log));
+  const amostra = eventos.slice(0, limite);
   const resto = eventos.length - amostra.length;
-  const itens = amostra.map((evento) => {
+  const itens = amostra.map((grupo) => {
+    const evento = grupo[0];
     const quando = new Date(evento.data || evento.dataInicioTransacao || evento.dataTerminoTransacao);
     const valido = !Number.isNaN(quando.getTime());
     const hora = valido
@@ -4036,12 +4199,13 @@ function cartaoDoHistorico(log: LogPdf) {
     const dia = valido
       ? quando.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric" })
       : "";
-    const mudancas = acoesDoEvento(evento).slice(0, 8).map((acao) => ({
+    const mudancas = [...grupo].sort((a, b) => a.indice - b.indice).flatMap(acoesDoEvento).map((acao) => ({
       campo: rotuloCampo(acao.nome),
       de: acao.antes,
       para: acao.depois,
     }));
     return {
+      eventos: grupo.map(referenciaEventoLog),
       hora,
       dia,
       tabela: evento.tabela?.trim() || log.titulo,
@@ -4058,15 +4222,15 @@ function cartaoDoHistorico(log: LogPdf) {
   return {
     titulo: log.titulo,
     sub: log.periodo || itens[0]?.dia || "",
+    total: eventos.length,
     itens,
     aviso: itens.length ? aviso : `Nenhuma alteração em ${log.titulo}.`,
   };
 }
 
-function resumoDoLog(log: LogPdf): string {
-  const eventos = log.eventos.filter(
-    (evento) => evento.tipo === 1 || evento.tipo === 2 || camposQueMudaram(evento).length > 0,
-  );
+function resumoDoLog(log: LogPdf, pedido = ""): string {
+  if (log.campo || pedeResumoDoLog(pedido)) return explicarLog(cartaoDoHistorico(log)).texto;
+  const eventos = eventosDoHistorico(log);
   if (!eventos.length) return `Nenhuma alteração em ${log.titulo}.`;
   const amostra = eventos.slice(0, 8);
   const linhas = amostra.map((evento) => {
@@ -4081,7 +4245,6 @@ function resumoDoLog(log: LogPdf): string {
     "",
     ...linhas,
     "",
-    "Os valores de cada campo ficam em Imprimir histórico.",
     resto > 0 ? `Mais ${resto} alteraç${resto === 1 ? "ão" : "ões"} no histórico impresso.` : "",
   ]
     .filter(Boolean)
@@ -4266,6 +4429,9 @@ function saudacaoInicial(nomeCompleto: string, qtd: number | null, area: string)
   const periodo = hora < 12 ? "Bom dia" : hora < 18 ? "Boa tarde" : "Boa noite";
   const primeiro = nomeCompleto.split(" ")[0]?.toLowerCase().replace(/^./, (letra) => letra.toUpperCase()) || "";
   const titulo = primeiro ? `${periodo}, ${primeiro}.` : `${periodo}.`;
+  if (area === "qualidade") {
+    return { titulo, detalhe: "Maicon Procedimentos. Consulte pelo código, título ou assunto do documento.", extra: "" };
+  }
   const assunto = area === "inside" || area === "comercial" ? "proposta/oferta" : area === "documental" ? "atividades do documental CE e do IM" : "processos";
   if (area === "financeiro") {
     return {
@@ -4354,13 +4520,17 @@ export function ChatIa({
   onAcessoRemovido?: () => void;
   permissoes?: {
     admin: boolean;
+    chat?: boolean;
     log: boolean;
     memoria: boolean;
     pendencias: boolean;
     consulta: boolean;
     sql: boolean;
     relatorio: boolean;
+    editarModelosPdf?: boolean;
+    verCerebroIa?: boolean;
     excel?: boolean;
+    acoesInteligencia?: string[];
     semComissao?: boolean;
   };
 }) {
@@ -4375,6 +4545,7 @@ export function ChatIa({
     excel: false,
   };
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
+  const [resumoDispensado, setResumoDispensado] = useState(false);
   const [consultaAberta, setConsultaAberta] = useState<number | null>(null);
   const [rotaCheia, setRotaCheia] = useState<string | null>(null);
   const [consultaCopiada, setConsultaCopiada] = useState<number | null>(null);
@@ -4382,6 +4553,9 @@ export function ChatIa({
   const telaCheia = false;
   const [forcarDetalhe, setForcarDetalhe] = useState<Record<number, boolean>>({});
   const [texto, setTexto] = useState("");
+  const [bibliotecaImpressao, setBibliotecaImpressao] = useState<{
+    numeroInicial?: string; gerarAviso?: boolean; modoEditor?: boolean;
+  } | null>(null);
   const [status, setStatus] = useState("");
   const [ocupado, setOcupado] = useState(false);
   useEffect(() => {
@@ -4394,11 +4568,14 @@ export function ChatIa({
   const [sobreTela, setSobreTela] = useState(false);
   const pipRef = useRef<Window | null>(null);
   const horasMiniRef = useRef<string[]>([]);
-  const enviarRef = useRef<(conteudo: string) => void>(() => {});
+  const enviarRef = useRef<(conteudo: string, procedimento?: { id?: string }) => void>(() => {});
   const [temaClaro, setTemaClaro] = useState(() => document.documentElement.classList.contains("tema-claro"));
+  const acaoTema = temaClaro ? "Ativar modo escuro" : "Ativar modo claro";
   const [erro, setErro] = useState("");
-  const fimRef = useRef<HTMLDivElement>(null);
+  const mensagensRolagemRef = useRef<HTMLDivElement>(null);
   const focoMensagemRef = useRef<number | null>(null);
+  const aberturaConversaRef = useRef<AbortController | null>(null);
+  const conversaCarregadaRef = useRef(false);
   const abortarRef = useRef<AbortController | null>(null);
   const canceladoRef = useRef(false);
   const modoRelatorioRef = useRef(false);
@@ -4419,7 +4596,7 @@ export function ChatIa({
     conversas: ConsumoConversa[];
   } | null>(null);
   const [abaConfig, setAbaConfig] = useState<"contas" | "sqlite" | "consumo">("contas");
-  const [iaConsumo, setIaConsumo] = useState<IaConsumo>("google");
+  const [iaConsumo, setIaConsumo] = useState<IaConsumo>("openai");
   const [saldoIa, setSaldoIa] = useState<SaldoIa | null>(null);
   const [bancosSqlite, setBancosSqlite] = useState<{ arquivo: string; tabelas: { nome: string; total: number }[] }[]>([]);
   const [arquivoSqlite, setArquivoSqlite] = useState("");
@@ -4434,7 +4611,40 @@ export function ChatIa({
   const [linhaSqlite, setLinhaSqlite] = useState<{ id: number; colunas: string[]; valores: Record<string, string> } | null>(null);
   const [erroSqlite, setErroSqlite] = useState("");
   const [carregandoSqlite, setCarregandoSqlite] = useState(false);
-  const [inicioAberto, setInicioAberto] = useState(true);
+  const [abaPrincipal, setAbaPrincipal] = useState<"inicio"|"chat"|"inteligencia">(() =>
+    fixo && window.location.pathname.replace(/\/$/,"") === "/inteligencia" ? "inteligencia" : "inicio");
+  const acoesInteligencia = permissoes?.acoesInteligencia ?? [];
+  const sugestaoPermitida = (sugestao:{ titulo:string; acaoInteligencia?:string }) =>
+    (!sugestao.acaoInteligencia || acoesInteligencia.includes(sugestao.acaoInteligencia)) &&
+    (!permissoes?.semComissao || !/comiss/i.test(sugestao.titulo));
+  const podeChat = permissoes?.chat !== false;
+  const areaQualidade = (admin ? visao : setor) === "qualidade";
+  const podeImprimir = fixo && podeChat && pode.relatorio;
+  const podeInteligencia = fixo && (acoesInteligencia.length > 0 || podeImprimir);
+  const podeCerebro = fixo && permissoes?.verCerebroIa === true && (admin ? visao === "ti" : setor === "ti");
+  const [cerebroAberto, setCerebroAberto] = useState(false);
+  useEffect(() => {
+    if (!podeCerebro) setCerebroAberto(false);
+  }, [podeCerebro]);
+  const inteligenciaAberta = abaPrincipal === "inteligencia" && podeInteligencia;
+  const inicioAberto = !inteligenciaAberta && (!podeChat || abaPrincipal !== "chat");
+  function setInicioAberto(abrir: boolean) {
+    setAbaPrincipal(abrir || !podeChat ? "inicio" : "chat");
+  }
+  function abrirVisaoChat(inicio: boolean) {
+    setConfigAberta(false);
+    setMemoriaAberta(false);
+    setInicioAberto(inicio);
+    setTelaLateral("menu");
+  }
+  function abrirInteligencia() {
+    if (!podeInteligencia) return;
+    setAbaPrincipal("inteligencia");
+    setConfigAberta(false);
+    setMemoriaAberta(false);
+    setBuscaAberta(false);
+    setTelaLateral("menu");
+  }
   const [abaAbertura, setAbaAbertura] = useState<"consultas" | "relatorios">("consultas");
   const chaveRelatorios = `maicon-relatorios:${email || "local"}`;
   const [relatoriosSalvos, setRelatoriosSalvos] = useState<{ titulo: string; pergunta: string }[]>(() => {
@@ -4463,9 +4673,24 @@ export function ChatIa({
     });
   }
   const [consultasAbertas, setConsultasAbertas] = useState(false);
-  const [lateralRecolhida, setLateralRecolhida] = useState(() => sessionStorage.getItem("maicon-lateral") === "1");
+  useEffect(() => {
+    if (areaQualidade) {
+      setAbaPrincipal("chat");
+      setConsultasAbertas(true);
+    }
+  }, [areaQualidade]);
+  const [lateralRecolhida, setLateralRecolhida] = useState(() => {
+    const preferencia = sessionStorage.getItem("maicon-lateral");
+    return preferencia === null ? window.matchMedia("(max-width: 600px)").matches : preferencia === "1";
+  });
   const [visoesAbertas, setVisoesAbertas] = useState(false);
   const [telaLateral, setTelaLateral] = useState<"menu" | "conversas">("menu");
+  const [filtroConversas, setFiltroConversas] = useState("");
+  const [resultadoFiltro, setResultadoFiltro] = useState<{ email: string; termo: string; itens: ConversaResumo[]; falhou?: boolean }>();
+  const listaConversasRef = useRef<HTMLUListElement>(null);
+  const rolagemConversasRef = useRef(0);
+  const filtroConversasRef = useRef<HTMLInputElement>(null);
+  const exibirConversas = !lateralRecolhida && podeChat && telaLateral === "conversas";
   const [chaves, setChaves] = useState<{ id: string; provedor: string; rotulo: string; final: string }[]>([]);
   const [novaChave, setNovaChave] = useState({ provedor: "openrouter", rotulo: "", chave: "" });
   const [filtroContas, setFiltroContas] = useState("");
@@ -4479,6 +4704,9 @@ export function ChatIa({
       verLog: boolean;
       verMemoria: boolean;
       verPendencias: boolean;
+      verInteligencia: boolean;
+      verChat: boolean;
+      nivelIa?: "personalizado" | "consulta" | "analise" | "bloqueado" | "administrador";
       verConsulta: boolean;
       fazerLog: boolean;
       fazerMemoria: boolean;
@@ -4487,9 +4715,14 @@ export function ChatIa({
       fazerExcel: boolean;
       setorManual?: string;
       modalidadeManual?: string;
+      escopoProcessos?: "auto" | "vinculados" | "amplo";
+      ajustesInteligencia?: Record<string, boolean>;
     }[]
   >([]);
   const [contaAberta, setContaAberta] = useState<(typeof contas)[number] | null>(null);
+  const camposContaEditados = useRef(new Set<keyof (typeof contas)[number]>());
+  const pedidoContas = useRef(0);
+  const previaConta = usePreviaAcessoConta(api, contaAberta);
   const [contaExcluir, setContaExcluir] = useState<(typeof contas)[number] | null>(null);
   const [painel, setPainel] = useState<{
     encontrado: boolean;
@@ -4610,22 +4843,50 @@ export function ChatIa({
     if (!texto && entradaRef.current) entradaRef.current.style.height = "auto";
   }, [texto]);
 
+  function rolarParaMensagem(indice: number) {
+    const painel = mensagensRolagemRef.current;
+    const mensagem = painel?.querySelector<HTMLElement>(`#chat-msg-${indice}`);
+    if (!painel || !mensagem) return;
+    const superior = mensagem.getBoundingClientRect().top - painel.getBoundingClientRect().top;
+    painel.scrollTo({ top: painel.scrollTop + superior - Math.max(0, (painel.clientHeight - mensagem.offsetHeight) / 2), behavior: "smooth" });
+  }
+
   useEffect(() => {
+    const painel = mensagensRolagemRef.current;
+    if (!painel) return;
     const foco = focoMensagemRef.current;
+    const carregada = conversaCarregadaRef.current;
+    conversaCarregadaRef.current = false;
     if (foco !== null) {
       focoMensagemRef.current = null;
       setBuscaAlvo(foco);
-      window.setTimeout(() => {
-        document.getElementById(`chat-msg-${foco}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
-      }, 60);
+      rolarParaMensagem(foco);
       return;
     }
-    fimRef.current?.scrollIntoView({ behavior: "smooth" });
+    painel.scrollTo({ top: painel.scrollHeight, behavior: carregada ? "instant" : "smooth" });
   }, [mensagens, status]);
 
   const abertoRef = useRef(aberto);
   const [aviso, setAviso] = useState<{ texto: string; erro: boolean } | null>(null);
   const visivel = aberto && !emFundo;
+  const [alertasLog, setAlertasLog] = useState<AlertaCampoLog[]>([]);
+  const [revisaoAlertasLog, setRevisaoAlertasLog] = useState(0);
+
+  useEffect(() => {
+    setAlertasLog([]);
+    if (!visivel || !pode.log || !email) return;
+    const controle = new AbortController();
+    async function buscar() {
+      try {
+        const resp = await fetch(`${api}/api/log/alertas`, { signal: controle.signal });
+        const dados = await resp.json();
+        if (!controle.signal.aborted && resp.ok && Array.isArray(dados.alertas)) setAlertasLog(dados.alertas);
+      } catch { /* uma indisponibilidade temporária é reavaliada no próximo intervalo */ }
+    }
+    void buscar();
+    const intervalo = window.setInterval(() => { if (!document.hidden) void buscar(); }, 60_000);
+    return () => { controle.abort(); window.clearInterval(intervalo); };
+  }, [api, email, pode.log, revisaoAlertasLog, visivel]);
 
   useEffect(() => {
     abertoRef.current = visivel;
@@ -4653,12 +4914,15 @@ export function ChatIa({
   }
 
   function novaConversa() {
+    aberturaConversaRef.current?.abort();
+    setResumoDispensado(false);
+    focoMensagemRef.current = null;
     modoRelatorioRef.current = false;
     consultaTotalRef.current = "";
     apresentacaoRef.current = false;
     setInicioAberto(false);
     setAbaAbertura("consultas");
-    setConsultasAbertas(false);
+    setConsultasAbertas(areaQualidade);
     conversaIdRef.current = null;
     setConversaId(null);
     conversaDeRef.current = "";
@@ -4803,7 +5067,10 @@ export function ChatIa({
     mensagens.forEach((item, indice) => {
       if (item.role === "tool" || !("content" in item)) return;
       const bruto = textoVisivel(item.content);
-      const texto = item.role === "user" ? textoMini(bruto) : htmlMini(bruto);
+      const texto = item.role === "user" ? textoMini(bruto) : item.procedimentos
+        ? `<div class="procedimento">${escapar(item.content)}</div>${item.opcoesProcedimentos?.map((opcao) =>
+          `<button type="button" data-pergunta="${escapar(opcao.titulo)}" data-procedimento="${escapar(opcao.id)}"${ocupado || conversaDe ? " disabled" : ""}>${escapar(rotuloProcedimento(opcao))}</button>`).join("") ?? ""}`
+        : htmlMini(bruto);
       if (!texto) return;
       visiveis.push({ classe: item.role === "user" ? "eu" : "ia", texto, indice });
     });
@@ -4813,12 +5080,14 @@ export function ChatIa({
       return `<div class="item ${item.classe}"><div class="bolha">${item.classe === "eu" ? escapar(item.texto) : item.texto}</div><time>${horasMiniRef.current[item.indice]}</time></div>`;
     });
     lista.innerHTML = itens.join("");
+    const campo = janela.document.getElementById("campo") as HTMLTextAreaElement | null;
+    if (campo) campo.placeholder = areaQualidade ? "Digite o código, título ou assunto do procedimento…" : "Pergunte sobre um processo…";
     lista.scrollTop = lista.scrollHeight;
     if (chips) {
       const area = admin ? (visao === "inside" ? "comercial" : visao === "tudo" ? "gerencia" : visao) : setor;
       const base = SUGESTOES_SETOR[area] ?? (pode.log ? SUGESTOES : SUGESTOES.filter((s) => s.titulo === "Cliente do processo"));
       const processo = painel?.processos?.find((item) => item.processo && !/TESTE|DEMU/i.test(item.processo))?.processo ?? "";
-      const prontas = comProcesso(base, processo, modalidade).filter((s) => !permissoes?.semComissao || !/comiss/i.test(s.titulo));
+      const prontas = comProcesso(base.filter(sugestaoPermitida), processo, modalidade);
       chips.innerHTML = prontas.map((item) => {
         const contorno = (CONTORNO as readonly string[]).includes(item.icone);
         const svg = contorno
@@ -4869,6 +5138,10 @@ export function ChatIa({
       .bolha .linha{margin:0;line-height:1.4}
       .bolha .linha b{color:#fff;font-weight:700}
       .bolha .espaco{height:8px}
+      .bolha .procedimento{white-space:pre-wrap}
+      .bolha button[data-procedimento]{padding:8px 10px;border:1px solid color-mix(in srgb,currentColor 22%,transparent);border-radius:8px;background:transparent;color:inherit;text-align:left;line-height:1.45;cursor:pointer;overflow-wrap:anywhere}
+      .bolha button[data-procedimento]:hover:not(:disabled){background:color-mix(in srgb,currentColor 9%,transparent)}
+      .bolha button[data-procedimento]:focus-visible{outline:2px solid currentColor;outline-offset:2px}
       .item time{color:#8b93a3;font-size:11px}
       .consultas{padding:0 14px 8px}
       .consultas>span{display:block;margin:0 0 8px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8b93a3}
@@ -4914,12 +5187,12 @@ export function ChatIa({
       campo.style.height = "22px";
       campo.style.height = `${Math.min(campo.scrollHeight, 96)}px`;
     };
-    const mandar = (valor: string) => {
+    const mandar = (valor: string, id?: string) => {
       const texto = valor.trim();
       if (!texto) return;
       if (campo) campo.value = "";
       ajustar();
-      enviarRef.current(texto);
+      enviarRef.current(texto, id ? { id } : undefined);
     };
     campo?.addEventListener("input", ajustar);
     campo?.addEventListener("keydown", (evento) => {
@@ -4942,9 +5215,10 @@ export function ChatIa({
         ajustar();
         return;
       }
-      mandar(pergunta);
+      mandar(pergunta, alvo?.dataset.procedimento);
     };
     doc.getElementById("chips")?.addEventListener("click", aoClicar);
+    doc.getElementById("msgs")?.addEventListener("click", aoClicar);
     doc.documentElement.classList.toggle("claro", document.documentElement.classList.contains("tema-claro"));
   }
 
@@ -4996,8 +5270,8 @@ export function ChatIa({
     void abrirSobreTela();
   }
 
-  enviarRef.current = (conteudo: string) => {
-    void enviar(conteudo);
+  enviarRef.current = (conteudo, procedimento) => {
+    void enviar(conteudo, null, false, procedimento);
   };
 
   useEffect(() => {
@@ -5066,7 +5340,45 @@ export function ChatIa({
 
   useEffect(() => {
     void atualizarConversas();
+    return () => aberturaConversaRef.current?.abort();
   }, [email, api]);
+
+  const termoConversas = filtroConversas.trim();
+  const buscaNoHistorico = termoConversas.length >= 2 && Boolean(email);
+  const resultadoAtual = resultadoFiltro?.email === email && resultadoFiltro.termo === termoConversas ? resultadoFiltro : undefined;
+  const conversasVisiveis = termoConversas ? [...new Map([
+    ...(resultadoAtual?.itens ?? []),
+    ...conversas.filter((item) => semAcento(item.titulo).includes(semAcento(termoConversas))),
+  ].map((item) => [item.id, item])).values()].sort((a, b) => b.atualizado.localeCompare(a.atualizado)) : conversas;
+
+  function atualizarFiltroConversas(valor: string) {
+    if (valor.trim() !== termoConversas) {
+      rolagemConversasRef.current = 0;
+      if (listaConversasRef.current) listaConversasRef.current.scrollTop = 0;
+    }
+    setFiltroConversas(valor);
+  }
+
+  useLayoutEffect(() => {
+    if (listaConversasRef.current) listaConversasRef.current.scrollTop = rolagemConversasRef.current;
+  }, [exibirConversas, visivel]);
+
+  useEffect(() => {
+    if (!exibirConversas || !visivel || !buscaNoHistorico) return;
+    const controle = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const consulta = new URLSearchParams({ q: termoConversas, email });
+        const resp = await fetch(`${api}/api/conversas?${consulta}`, { signal: controle.signal });
+        const dados = await resp.json();
+        if (!resp.ok || !Array.isArray(dados.conversas)) throw new Error("Falha na busca");
+        if (!controle.signal.aborted) setResultadoFiltro({ email, termo: termoConversas, itens: dados.conversas });
+      } catch {
+        if (!controle.signal.aborted) setResultadoFiltro({ email, termo: termoConversas, itens: [], falhou: true });
+      }
+    }, 220);
+    return () => { window.clearTimeout(timer); controle.abort(); };
+  }, [api, email, exibirConversas, termoConversas, buscaNoHistorico, visivel, conversas]);
 
   useEffect(() => {
     if (!email) return;
@@ -5121,7 +5433,7 @@ export function ChatIa({
   useEffect(() => {
     if (!email || !conversaId || ocupado) return;
     const timer = window.setTimeout(() => {
-      void gravarConversa(conversaId, mensagens).then(() => atualizarConversas());
+      void gravarConversa(conversaId, mensagens).then(() => atualizarConversas()).catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
   }, [mensagens, conversaId, ocupado, email, api]);
@@ -5158,18 +5470,45 @@ export function ChatIa({
     }
   }
 
-  async function carregarContas() {
-    if (!email) return;
-    const resp = await fetch(`${api}/api/contas?email=${encodeURIComponent(email)}`);
-    const dados = await resp.json();
-    if (resp.ok && Array.isArray(dados.contas)) setContas(dados.contas);
-  }
-
   useEffect(() => {
-    if (configAberta && admin && foto) void carregarContas();
-  }, [foto, configAberta, admin]);
+    if (!email || !admin || !configAberta || abaConfig !== "contas") return;
+    const controle = new AbortController();
+    let carregando = false;
+    async function carregar() {
+      if (carregando || controle.signal.aborted) return;
+      carregando = true;
+      const pedido = ++pedidoContas.current;
+      try {
+        const resp = await fetch(`${api}/api/contas`, { cache: "no-store", signal: controle.signal });
+        const dados = await resp.json();
+        if (!resp.ok || !Array.isArray(dados?.contas) || controle.signal.aborted || pedido !== pedidoContas.current) return;
+        const lista: typeof contas = dados.contas;
+        setContas(lista);
+        setContaAberta((atual) => {
+          if (!atual) return atual;
+          const nova = lista.find((conta) => conta.email === atual.email);
+          if (!nova) return null;
+          const alteracoes = Object.fromEntries([...camposContaEditados.current].map((campo) => [campo, atual[campo]]));
+          return { ...nova, ...alteracoes };
+        });
+      } catch {
+        // A próxima leitura recupera a lista.
+      } finally {
+        carregando = false;
+      }
+    }
+    void carregar();
+    const timer = window.setInterval(carregar, 5000);
+    window.addEventListener("focus", carregar);
+    return () => {
+      controle.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", carregar);
+    };
+  }, [email, api, admin, configAberta, abaConfig]);
 
   function alterarConta(patch: Partial<(typeof contas)[number]>) {
+    for (const campo of Object.keys(patch) as (keyof (typeof contas)[number])[]) camposContaEditados.current.add(campo);
     setContaAberta((atual) => (atual ? { ...atual, ...patch } : atual));
   }
 
@@ -5179,6 +5518,7 @@ export function ChatIa({
     });
     const dados = await resp.json();
     if (resp.ok && Array.isArray(dados.contas)) {
+      pedidoContas.current++;
       setContas(dados.contas);
       setContaAberta(null);
       setContaExcluir(null);
@@ -5186,15 +5526,22 @@ export function ChatIa({
   }
 
   async function salvarConta(conta: (typeof contas)[number]) {
+    if (camposContaEditados.current.size === 0) {
+      setContaAberta(null);
+      return;
+    }
+    const alteracoes = Object.fromEntries([...camposContaEditados.current].map((campo) => [campo, conta[campo]]));
     const resp = await fetch(`${api}/api/contas`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...conta, emailAdmin: email }),
+      body: JSON.stringify({ email: conta.email, ...alteracoes }),
     });
     const dados = await resp.json();
     if (resp.ok && Array.isArray(dados.contas)) {
+      pedidoContas.current++;
       setContas(dados.contas);
       setContaAberta(null);
+      window.dispatchEvent(new Event("maicon-acesso-atualizado"));
     } else setErro(dados.erro || "Não salvou a conta.");
   }
 
@@ -5287,11 +5634,13 @@ export function ChatIa({
     if (!email || ocupado) return;
     const resp = await fetch(`${api}/api/conversas/${id}?email=${encodeURIComponent(email)}`, { method: "DELETE" });
     if (!resp.ok) return;
+    setResultadoFiltro((atual) => atual && { ...atual, itens: atual.itens.filter((item) => item.id !== id) });
     if (conversaIdRef.current === id) {
       conversaIdRef.current = null;
       sessionStorage.removeItem("maicon-conversa-id");
       setConversaId(null);
       setMensagens([]);
+      setResumoDispensado(false);
     }
     await atualizarConversas();
   }
@@ -5305,15 +5654,28 @@ export function ChatIa({
       sessionStorage.removeItem("maicon-conversa-id");
       setConversaId(null);
       setMensagens([]);
+      setResumoDispensado(false);
     }
     setConversas([]);
+    setResultadoFiltro(undefined);
   }
 
   async function abrirConversa(id: string, titulo = "") {
     if (!email || ocupado) return;
-    const resp = await fetch(`${api}/api/conversas/${id}?email=${encodeURIComponent(email)}`);
-    const dados = await resp.json();
-    if (!resp.ok) return;
+    aberturaConversaRef.current?.abort();
+    if (!titulo && conversaIdRef.current === id && !inicioAberto && !configAberta && !memoriaAberta && !inteligenciaAberta) return;
+    const controle = new AbortController();
+    aberturaConversaRef.current = controle;
+    let dados;
+    try {
+      const resp = await fetch(`${api}/api/conversas/${id}?email=${encodeURIComponent(email)}`, { signal: controle.signal });
+      dados = await resp.json();
+      if (!resp.ok) throw new Error(dados.erro || "Não foi possível abrir a conversa.");
+    } catch (erro) {
+      if (!controle.signal.aborted) setErro(erro instanceof Error ? erro.message : "Não foi possível abrir a conversa.");
+      return;
+    }
+    if (controle.signal.aborted) return;
     const lista = Array.isArray(dados.mensagens) ? dados.mensagens : [];
     const alheia = Boolean(dados.somenteLeitura);
     conversaDeRef.current = alheia ? String(dados.email || "") : "";
@@ -5327,8 +5689,10 @@ export function ChatIa({
       sessionStorage.setItem("maicon-conversa-id", id);
       setConversaId(id);
     }
-    const indice = indiceDaPergunta(lista, titulo || String(dados.titulo || ""));
+    const indice = titulo ? indiceDaPergunta(lista, titulo) : -1;
     focoMensagemRef.current = indice >= 0 ? indice : null;
+    conversaCarregadaRef.current = true;
+    setBuscaAlvo(null);
     setMensagens(lista);
     setInicioAberto(false);
     setConfigAberta(false);
@@ -5338,12 +5702,14 @@ export function ChatIa({
     modoRelatorioRef.current = false;
   }
 
-  async function garantirConversa(titulo: string) {
+  async function garantirConversa(titulo: string, sinal?: AbortSignal) {
     if (!email || conversaIdRef.current) return;
+    const prazo = AbortSignal.timeout(8000);
     const resp = await fetch(`${api}/api/conversas`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, titulo: titulo.slice(0, 80) }),
+      signal: sinal ? AbortSignal.any([sinal, prazo]) : prazo,
     });
     const dados = await resp.json().catch(() => ({}));
     if (!resp.ok || !dados.id) return;
@@ -5375,14 +5741,46 @@ export function ChatIa({
     void enviar("A primeira linha está certa. Pode trazer o restante.");
   }
 
-  async function enviar(conteudo: string, receitaPronta?: Receita[] | null) {
-    if (!conteudo.trim() || ocupado || conversaDeRef.current) return;
+  function abrirEditorPdf() {
+    if (!podeImprimir || !permissoes?.editarModelosPdf) return;
+    if (admin) onVisao?.("ti");
+    abrirInteligencia();
+    setBibliotecaImpressao({ modoEditor: true });
+  }
+
+  async function enviar(conteudo: string, receitaPronta?: Receita[] | null, relatorioSolicitado = false, procedimento?: { id?: string }) {
+    if (!podeChat || !conteudo.trim() || ocupado || conversaDeRef.current) return;
+    const comando = semAcento(conteudo.trim());
+    const consultaProcedimentos = areaQualidade || Boolean(procedimento) || agenteDoPedido(conteudo) === "qualidade";
+    const perguntaAnterior = mensagens.filter(item => item.role === "user" && !pedidoInterno(item.content)).at(-1)?.content;
+    const pedeEditor = /^(?:(?:abra|abrir|mostrar|mostre) (?:o )?)?editor de modelos (?:de )?(?:pdf|impressao)\b/.test(comando);
+    if (pedeEditor && !consultaProcedimentos) {
+      setTexto("");
+      setErro(permissoes?.editarModelosPdf ? "" : "A edição de modelos é exclusiva do TI.");
+      abrirEditorPdf();
+      return;
+    }
+    const pedeBiblioteca = /^(?:(?:abra|abrir|mostre|mostrar|liste|listar|quero ver) (?:os |a )?)?(?:biblioteca de )?modelos? de impressao\b/.test(comando);
+    const pedeAviso = /\baviso de chegada\b/.test(comando) &&
+      /^(?:aviso de chegada\b|(?:(?:por favor[, ]+|pode |consegue )?)(?:gere|gerar|emita|emitir|imprima|imprimir|baixe|baixar|crie|criar|faca|fazer|quero)\b)/.test(comando);
+    if ((pedeBiblioteca || pedeAviso) && !consultaProcedimentos) {
+      setTexto("");
+      if (!podeImprimir) {
+        setErro("Seu acesso não permite gerar relatórios.");
+        return;
+      }
+      const processos = processosDoLog(conteudo);
+      setErro("");
+      abrirInteligencia();
+      setBibliotecaImpressao({ numeroInicial: processos.length === 1 ? processos[0] : "", gerarAviso: pedeAviso });
+      return;
+    }
     if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
     setInicioAberto(false);
     setConsultasAbertas(false);
     setTexto("");
     setErro("");
-    if (/^pedir relat[oó]rio/i.test(conteudo.trim()) && !pode.relatorio) {
+    if (!consultaProcedimentos && /^pedir relat[oó]rio/i.test(conteudo.trim()) && !pode.relatorio) {
       setErro("Seu acesso não permite ver nem extrair relatórios.");
       return;
     }
@@ -5390,22 +5788,37 @@ export function ChatIa({
     canceladoRef.current = false;
     const controle = new AbortController();
     abortarRef.current = controle;
+    let prazoResposta = 0;
+    const aguardarResposta = () => {
+      window.clearTimeout(prazoResposta);
+      prazoResposta = window.setTimeout(() => {
+        controle.abort(new DOMException("A conexão com a IA ficou sem resposta. Envie a mensagem novamente.", "TimeoutError"));
+      }, 90000);
+    };
     const gasto: UsoTokens = { entrada: 0, saida: 0, total: 0, janela: 0 };
     const inicioConsulta = performance.now();
     const duracaoConsulta = () => Math.max(1, Math.round(performance.now() - inicioConsulta));
     const pergunta = conteudo.trim();
     const aprovando = /^a primeira linha est[aá] certa\.\s*pode trazer o restante\.?$/i.test(pergunta);
-    if (!aprovando) consultaTotalRef.current = "";
-    if (/^pedir relat[oó]rio/i.test(pergunta)) modoRelatorioRef.current = true;
-    await garantirConversa(pergunta);
-    if (conversaIdRef.current) sessionStorage.setItem("maicon-conversa-id", conversaIdRef.current);
+    if (!aprovando) {
+      consultaTotalRef.current = "";
+      const rodadaAnterior = trechoDaPergunta(mensagens);
+      const ultima = rodadaAnterior.at(-1);
+      const completandoPedidoDeRelatorio = modoRelatorioRef.current && ultima?.role === "assistant"
+        && /\?\s*$/.test(ultima.content) && !rodadaAnterior.some(item => item.role === "tool");
+      modoRelatorioRef.current = completandoPedidoDeRelatorio || relatorioSolicitado
+        || /^(?:pedir|gere|gerar|monte|montar|fa[çc]a|fazer|quero) (?:um |o )?relat[oó]rio\b/i.test(pergunta);
+    }
+    const previaSolicitada = /^(?:(?:(?:me )?(?:mostre|traga|mande)|quero(?: ver)?)\s+(?:(?:uma|a)\s+)?|uma\s+)?(?:amostra|pr[eé]via|primeira linha)\b/i.test(pergunta);
+    const mostrarPrevia = !consultaTotalRef.current && (modoRelatorioRef.current || previaSolicitada)
+      && !pedeGraficoFaturas(assuntoDaPergunta(pergunta, mensagens));
     const completo = pediuNoChat(pergunta);
     const secoesDaPergunta: SecaoRelatorio[] = [];
     let logDaPergunta: LogPdf | null = null;
     const comeco = apresentacaoRef.current && pergunta.startsWith("Sou novo por aqui");
     let historico: Mensagem[] = [
       ...(comeco ? [] : mensagens),
-      { role: "user", content: pergunta },
+      { role: "user", content: pergunta, ...(consultaProcedimentos ? { procedimentos: true, procedimentoId: procedimento?.id } : {}) },
     ];
     setMensagens(historico);
     const entregarDados = () => {
@@ -5419,8 +5832,62 @@ export function ChatIa({
       return true;
     };
     try {
-      if (pedidoSemProcesso(pergunta)) {
-        const content = "Qual processo? Informe o número, como IM5944-26.";
+      await garantirConversa(pergunta, controle.signal).catch(() => {});
+      controle.signal.throwIfAborted();
+      if (consultaProcedimentos) {
+        modoRelatorioRef.current = false;
+        apresentacaoRef.current = false;
+        setStatus("Consultando o Sirius…");
+        aguardarResposta();
+        const resp = await fetch(`${api}/api/procedimentos`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pergunta, selecionado: procedimento?.id }),
+          signal: controle.signal,
+        });
+        const dados = await resp.json();
+        if (!resp.ok || typeof dados.texto !== "string") throw new Error(dados.erro || "Não foi possível consultar os procedimentos.");
+        historico = [...historico, {
+          role: "assistant", content: dados.texto, procedimentos: true,
+          opcoesProcedimentos: Array.isArray(dados.opcoes) ? dados.opcoes : [],
+          duracaoMs: duracaoConsulta(),
+        }];
+        setMensagens(historico);
+        avisarConclusao("Consulta de procedimentos concluída.", false);
+        return;
+      }
+      const fala = textoVisivel(pergunta);
+      const pedeOrientacao = !modoRelatorioRef.current && !apresentacaoRef.current && Boolean(pedidoOrientacaoAtividades(
+        fala, mensagens.filter((item) => item.role === "user").at(-1)?.content,
+      ));
+      const pedidoOperacionalDireto = !modoRelatorioRef.current && !apresentacaoRef.current && pedidoOperacional(historico);
+      const conferencia = !modoRelatorioRef.current && !apresentacaoRef.current && pedidoConferenciaFaturamento(historico);
+      if (conferencia) {
+        let content = "Qual é o número do processo que você quer conferir antes de faturar?";
+        if (conferencia.numero) {
+          setStatus("Conferindo as taxas da oferta e do processo…");
+          const resultado = await consultaInteligencia<ResultadoConferencia>({acao:"custos", numero:conferencia.numero}, {sinal:controle.signal});
+          content = textoConferencia(resultado,conferencia.numero);
+        }
+        historico = [...historico,{role:"assistant",content,duracaoMs:duracaoConsulta()}];
+        setMensagens(historico);
+        avisarConclusao(content,false);
+        return;
+      }
+      const rodadaAnterior = trechoDaPergunta(mensagens);
+      if (pode.log && !modoRelatorioRef.current && !apresentacaoRef.current && pedeReusarLog(fala)) {
+        const anterior = [...rodadaAnterior].reverse().find((item) => item.role === "assistant" && (item.log || item.content.trim()));
+        const log = anterior?.role === "assistant" ? anterior.log : undefined;
+        const content = log ? resumoDoLog(log, fala) : anterior && logDoTexto(anterior.content) ? anterior.content : "";
+        if (content) {
+          historico = [...historico, { role: "assistant", content, ...(log ? { log } : {}), duracaoMs: duracaoConsulta() }];
+          setMensagens(historico);
+          avisarConclusao(content, false);
+          return;
+        }
+      }
+      if (!pedidoOperacionalDireto && pedidoSemProcesso(pergunta)) {
+        const content = PEDIR_PROCESSO_LOG;
         historico = [...historico, { role: "assistant", content, duracaoMs: duracaoConsulta() }];
         setMensagens(historico);
         setErro("");
@@ -5463,7 +5930,7 @@ export function ChatIa({
         const dados = await resp.json().catch(() => null);
         if (!resp.ok || !Array.isArray(dados?.contas)) throw new Error(dados?.erro || "Não consegui ler as contas da IA.");
         const setorDe = (valor: string) =>
-          ({ inside: "Inside", comercial: "Vendedor", operacional: "Operacional", documental: "Documental", financeiro: "Financeiro", gerencia: "Gerência" })[valor] ?? "";
+          ({ inside: "Inside", comercial: "Vendedor", pricing: "Pricing", operacional: "Operacional", documental: "Documental", financeiro: "Financeiro", qualidade: "Qualidade", gerencia: "Gerência" })[valor] ?? "";
         const linhas = (dados.contas as { nome?: string; email?: string; papel?: string; setorManual?: string }[]).map((conta) => {
           const papel = conta.papel === "admin" ? "Administrador" : "Usuário";
           const setor = conta.setorManual && conta.setorManual !== "auto" ? setorDe(conta.setorManual) : "";
@@ -5476,10 +5943,10 @@ export function ChatIa({
         avisarConclusao(content, false);
         return;
       }
-      if (pediuImpressao(pergunta) && !modoRelatorioRef.current && !apresentacaoRef.current) {
-        let log = logGuardado(mensagens);
+      if (pode.log && pediuImpressao(pergunta) && !processosDoLog(fala).length && !modoRelatorioRef.current && !apresentacaoRef.current) {
+        let log = logGuardado(rodadaAnterior);
         if (!log) {
-          const chamada = chamadaParaImprimir(mensagens);
+          const chamada = chamadaParaImprimir(rodadaAnterior);
           if (chamada) {
             setStatus("Montando o histórico…");
             const resultado = await executar(chamada.nome, chamada.args, controle.signal);
@@ -5529,7 +5996,7 @@ export function ChatIa({
         dadosAprovados = true;
       }
       rotasProntas: {
-      if (dadosAprovados) break rotasProntas;
+      if (dadosAprovados || pedidoOperacionalDireto || pedeOrientacao) break rotasProntas;
       if (!modoRelatorioRef.current && !apresentacaoRef.current && pedidoFichaCliente([...mensagens, { role: "user", content: pergunta }])?.perguntar) {
         const content = "Qual cliente você quer na ficha?";
         setMensagens([...historico, { role: "assistant", content, duracaoMs: duracaoConsulta() }]);
@@ -5544,8 +6011,13 @@ export function ChatIa({
       const cargaDireta = campoDireto || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaItensCarga(pergunta, mensagens);
       const continuacao = modoRelatorioRef.current || apresentacaoRef.current ? null : receitaContinuacao(pergunta, mensagens);
       const rotaDireta = continuacao || cargaDireta || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaDaRota(pergunta, mensagens);
-      const roteada = perguntaComProcesso(pergunta, mensagens);
-      let receita = propostaDireta ?? followDireto ?? emailDireto ?? campoDireto ?? cargaDireta ?? continuacao ?? rotaDireta ?? (modoRelatorioRef.current || apresentacaoRef.current ? null : receitaPronta?.length ? receitaPronta : receitaSalva(roteada));
+      const roteada = pedeLogGeral(fala) ? pergunta : perguntaComProcesso(pergunta, mensagens);
+      const carteiraDireta: Receita[] | null = perguntaAtrasosDaCarteira(fala, perguntaAnterior)
+        ? [{ nome: "pendencias", args: { escopo: "atrasadas", carteira: true } }]
+        : perguntaMeusProcessosAbertos(fala)
+        ? [{ nome: "processos_abertos", args: { escopo: "meus" } }]
+        : null;
+      let receita = carteiraDireta ?? propostaDireta ?? followDireto ?? emailDireto ?? campoDireto ?? cargaDireta ?? continuacao ?? rotaDireta ?? (modoRelatorioRef.current || apresentacaoRef.current ? null : receitaPronta?.length ? receitaPronta : receitaSalva(roteada));
       if (!rotaDireta && !receita && !apresentacaoRef.current) {
         const respReceita = await fetch(
           `${api}/api/receitas?email=${encodeURIComponent(email)}&visao=${encodeURIComponent(admin ? visao : setor)}&pergunta=${encodeURIComponent(pergunta)}`,
@@ -5593,7 +6065,7 @@ export function ChatIa({
         const log = bruto ? restringirAoProcesso(bruto, pergunta) : null;
         const resposta: Extract<Mensagem, { role: "assistant" }> = {
           role: "assistant",
-          content: log ? resumoDoLog(log) : resultado,
+          content: log ? resumoDoLog(log, fala) : resultado,
           duracaoMs: duracaoConsulta(),
           ...(log ? { log } : {}),
         };
@@ -5603,8 +6075,11 @@ export function ChatIa({
         avisarConclusao(resposta.content, false);
         return;
       }
-      const processosDiretos = processosDoTexto(textoVisivel(roteada));
-      const pedidoLog = numeroSolto(pergunta) ? `${perguntaAberta(mensagens)}\n${pergunta}`.trim() : pergunta;
+      const pedidoLog = assuntoDaPergunta(pergunta, mensagens);
+      const citados = processosDoLog(pedidoLog);
+      const logGeral = !citados.length && pedeLogGeral(pedidoLog);
+      const anteriores = processosDoLog(`${textoVisivel(rodadaAnterior[0]?.content ?? "")} ${logGuardado(rodadaAnterior)?.titulo ?? ""}`);
+      const processosDiretos = !citados.length && !logGeral && anteriores.length === 1 ? anteriores : citados;
       const alvoTabela = alvoLogNomeado(textoVisivel(pedidoLog));
       if (segueLog(pergunta, mensagens) && alvoTabela && !containersDiretos.length && !idsDiretos.length && !taxasDiretas.length) {
         setStatus("Consultando o log…");
@@ -5623,7 +6098,7 @@ export function ChatIa({
         const bruto = capturarLog();
         const log = bruto ? restringirAoProcesso(bruto, pedidoLog) : null;
         const falhou = /^erro:/i.test(resultado) && !log;
-        const content = log ? resumoDoLog(log) : resultado.replace(/^Erro:\s*/i, "");
+        const content = log ? resumoDoLog(log, fala) : resultado.replace(/^Erro:\s*/i, "");
         const resposta: Extract<Mensagem, { role: "assistant" }> = {
           role: "assistant",
           content,
@@ -5636,72 +6111,67 @@ export function ChatIa({
         avisarConclusao(content, falhou);
         return;
       }
-      if (segueLog(pergunta, mensagens) && processosDiretos.length && !containersDiretos.length && !idsDiretos.length && !taxasDiretas.length) {
+      if (segueLog(pergunta, mensagens) && processosDiretos.length && !containersDiretos.length && !idsDiretos.length && !taxasDiretas.length && !campoDireto && !cargaDireta) {
+        if (!pode.log) throw new Error("Seu acesso não permite consultar o log.");
         setStatus("Consultando o log…");
-        historico = [...historico, { role: "assistant", content: "Estou consultando o log." }];
-        setMensagens(historico);
-        const numero = processosDiretos[0];
-        const localizado = await executar("localizar_processo", { numero }, controle.signal);
-        let houseId = "";
-        let masterId = "";
-        try {
-          const dados = JSON.parse(localizado) as {
-            house?: { IdLogistica_House?: number | string; IdLogistica_Master?: number | string }[];
-            master?: { IdLogistica_Master?: number | string }[];
-          };
-          const house = dados.house?.[0];
-          houseId = house?.IdLogistica_House ? String(house.IdLogistica_House) : "";
-          masterId = house?.IdLogistica_Master
-            ? String(house.IdLogistica_Master)
-            : dados.master?.[0]?.IdLogistica_Master
-              ? String(dados.master[0].IdLogistica_Master)
-              : "";
-        } catch {
-          houseId = "";
+        const logs: LogPdf[] = [];
+        const campo = campoPedidoDoLog(pedidoLog);
+        for (const numero of processosDiretos) {
+          const localizado = await executar("localizar_processo", { numero }, controle.signal);
+          let dados: { house?: { IdLogistica_House?: number; IdLogistica_Master?: number }[]; master?: { IdLogistica_Master?: number }[] } | null = null;
+          if (localizado.trim().startsWith("{")) dados = JSON.parse(localizado);
+          const house = dados?.house?.[0];
+          const houseId = house?.IdLogistica_House;
+          const id = houseId || house?.IdLogistica_Master || dados?.master?.[0]?.IdLogistica_Master;
+          if (!id) {
+            const mensagem = dados || !localizado.trim() ? `Processo ${numero} não encontrado.` : localizado.replace(/^Erro:\s*/i, "");
+            throw new Error(mensagem);
+          }
+          const resultado = await executar("consultar_log", {
+            ...argsLogDosIds([String(id)], pedidoLog),
+            tabela: houseId ? "mov_Logistica_House" : "mov_Logistica_Master",
+            campo_chave: houseId ? "IdLogistica_House" : "IdLogistica_Master",
+            campoAlterado: campo || undefined,
+            processo: numero,
+            perguntaOriginal: pedidoLog,
+          }, controle.signal);
+          const bruto = capturarLog();
+          if (!bruto) throw new Error(resultado.replace(/^Erro:\s*/i, "") || `Não consegui consultar o log de ${numero}.`);
+          const log = recortarHistorico(restringirAoProcesso(bruto, numero), { campo, usuario: "", inicio: "", fim: "" });
+          logs.push({
+            ...log,
+            titulo: `${houseId ? "Logística House" : "Logística Master"} ${numero}`,
+            eventos: log.eventos.map((evento) => ({ ...evento, numeroProcesso: numero })),
+          });
         }
-        if (!houseId && !masterId) {
-          const bruto = localizado.trim();
-          const content = /^erro:/i.test(bruto)
-            ? bruto.replace(/^Erro:\s*/i, "")
-            : bruto.startsWith("{") || bruto.startsWith("[") || !bruto
-              ? `Processo ${numero} não encontrado.`
-              : bruto;
-          const resposta: Extract<Mensagem, { role: "assistant" }> = {
-            role: "assistant",
-            content,
-            duracaoMs: duracaoConsulta(),
-          };
-          historico = [...historico.slice(0, -1), resposta];
-          setMensagens(historico);
-          setErro(content);
-          avisarConclusao(content, true);
-          return;
-        }
-        const id = houseId || masterId;
-        const args = {
-          ...argsLogDosIds([id], pedidoLog),
-          tabela: houseId ? "mov_Logistica_House" : "mov_Logistica_Master",
-          campo_chave: houseId ? "IdLogistica_House" : "IdLogistica_Master",
-          valores: id,
-          ancorar: !periodoPedido(pedidoLog),
-          processo: numero,
-          perguntaOriginal: pedidoLog,
+        const periodos = [...new Set(logs.map((log) => log.periodo))];
+        const log = logs.length === 1 ? logs[0] : {
+          titulo: `Log dos processos ${processosDiretos.join(" · ")}`,
+          periodo: periodos.length === 1 ? periodos[0] : "",
+          campo: campo || undefined,
+          limitado: logs.some((item) => item.limitado),
+          eventos: logs.flatMap((item) => item.eventos),
         };
-        const resultado = await executar("consultar_log", args, controle.signal);
-        const bruto = capturarLog();
-        const log = bruto ? restringirAoProcesso(bruto, pedidoLog) : null;
-        const falhou = /^erro:/i.test(resultado) && !log;
-        const content = log ? resumoDoLog(log) : resultado.replace(/^Erro:\s*/i, "");
+        const content = resumoDoLog(log, fala);
         const resposta: Extract<Mensagem, { role: "assistant" }> = {
           role: "assistant",
           content,
           duracaoMs: duracaoConsulta(),
-          ...(log ? { log } : {}),
+          log,
         };
-        historico = [...historico.slice(0, -1), resposta];
+        historico = [...historico, resposta];
         setMensagens(historico);
-        setErro(falhou ? content : "");
-        avisarConclusao(content, falhou);
+        setErro("");
+        avisarConclusao(content, false);
+        return;
+      }
+      if (!logGeral && !processosDiretos.length && !alvoTabela && !containersDiretos.length && !idsDiretos.length && !taxasDiretas.length &&
+        pedeLog(fala) && (pedeReusarLog(fala) || campoPedidoDoLog(fala) || compararLog(fala) || configurarAlertasLog(fala) ||
+          /\b(?:do processo|logs?|hist[oó]rico)[.!? ]*$/i.test(fala))) {
+        const content = PEDIR_PROCESSO_LOG;
+        historico = [...historico, { role: "assistant", content, duracaoMs: duracaoConsulta() }];
+        setMensagens(historico);
+        avisarConclusao(content, false);
         return;
       }
       if (receita) {
@@ -5730,12 +6200,13 @@ export function ChatIa({
             let sql = consultaTotalRef.current || sqlComPeriodo(sqlSemRepetir(args.sql), pergunta);
             if (!consultaTotalRef.current) args.pergunta = pergunta;
             if (consultaTotalRef.current || eraAmostra || perguntaDeConjunto(pergunta)) sql = sqlAprovadoInteiro(sql);
-            if (!consultaTotalRef.current && !pedeGraficoFaturas(assuntoDaPergunta(pergunta, mensagens))) args.previa = true;
+            if (mostrarPrevia) args.previa = true;
             args.sql = sql;
           }
-          const resultado = await executar(passo.nome, args, controle.signal);
+          const sinal = carteiraDireta ? AbortSignal.any([controle.signal, AbortSignal.timeout(25000)]) : controle.signal;
+          const resultado = await executar(passo.nome, { ...args, perguntaAnterior }, sinal);
           if (resultado.startsWith("Erro:") || resultado.startsWith("Ferramenta desconhecida")) {
-            if (rotaDireta || continuacao || receita.some((passo) => passo.nome === "meu_dia" || passo.nome === "ficha_processo")) {
+            if (carteiraDireta || rotaDireta || continuacao || receita.some((passo) => passo.nome === "meu_dia" || passo.nome === "ficha_processo")) {
               historico = [...historico, { role: "assistant", content: resultado.replace(/^Erro:\s*/, ""), duracaoMs: duracaoConsulta() }];
               setMensagens(historico);
               setErro("");
@@ -5747,7 +6218,7 @@ export function ChatIa({
           brutos.push({ nome: passo.nome, args, resultado });
           const secao = secaoDaFerramenta(passo.nome, resultado);
           if (secao) secoesDaPergunta.push(secao);
-          if (!consultaTotalRef.current && !pedeGraficoFaturas(assuntoDaPergunta(pergunta, mensagens)) && passo.nome === "executar_sql" && secao?.colunas.length && typeof args.sql === "string") {
+          if (mostrarPrevia && passo.nome === "executar_sql" && secao?.colunas.length && typeof args.sql === "string") {
             historico = [
               ...historico,
               {
@@ -5798,7 +6269,11 @@ export function ChatIa({
               { role: "tool" as const, tool_call_id: id, content: item.resultado },
             ];
           });
-          historico = [...historico, ...rastros, resposta];
+          historico = [...historico, ...rastros];
+          if (!mostrarPrevia && !modoRelatorioRef.current && brutos.some(item => item.nome === "executar_sql")) {
+            break rotasProntas;
+          }
+          historico = [...historico, resposta];
           setMensagens(historico);
           avisarConclusao(content, false);
           return;
@@ -5816,13 +6291,14 @@ export function ChatIa({
         return;
       }
       for (let passo = 0; passo < MAX_PASSOS; passo++) {
-        setStatus(consultaTotalRef.current ? (modoRelatorioRef.current ? "Montando o relatório…" : "Buscando o restante…") : modoRelatorioRef.current ? "Lendo a primeira linha…" : "Pensando…");
+        setStatus(consultaTotalRef.current ? (modoRelatorioRef.current ? "Montando o relatório…" : "Buscando o restante…") : mostrarPrevia ? "Lendo a primeira linha…" : "Pensando…");
         if (canceladoRef.current) throw new DOMException("Cancelado", "AbortError");
+        aguardarResposta();
         const resp = await fetch(`${api}/api/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-          mensagens: historico.map((item) => {
+          mensagens: historico.filter((item) => item.role === "tool" || !item.procedimentos).map((item) => {
             if (item.role === "tool") return { ...item, content: textoParaIa(item.content) };
             if (item.role === "assistant" && item.content.length > 6000 && !/```(?:tarefas|gatilhos)\b/i.test(item.content)) {
               return { ...item, content: `${item.content.slice(0, 6000)}\n…` };
@@ -5831,7 +6307,7 @@ export function ChatIa({
           }),
           completo,
           relatorio: modoRelatorioRef.current,
-          etapa: etapaDaRodada(historico, modoRelatorioRef.current, consultaTotalRef.current),
+          etapa: etapaDaRodada(historico, mostrarPrevia, consultaTotalRef.current),
           sqlAprovado: consultaTotalRef.current,
           apresentacao: apresentacaoRef.current,
           email,
@@ -5853,6 +6329,7 @@ export function ChatIa({
         while (true) {
           const { done, value } = await leitor.read();
           if (done) break;
+          aguardarResposta();
           resto += decodificar.decode(value, { stream: true });
           const blocos = resto.split("\n\n");
           resto = blocos.pop() ?? "";
@@ -5893,7 +6370,8 @@ export function ChatIa({
             }
           }
         }
-        if (!resposta) throw new Error("A IA não respondeu.");
+        window.clearTimeout(prazoResposta);
+        if (!resposta) throw new Error("A conexão com a IA foi interrompida. Envie a mensagem novamente.");
         const conteudo = semChamadaCrua(respostaSemPayload((resposta.content?.trim() ? resposta.content : parcial).trim()));
         const pedeHistorico = /quem inclu|quem alter|hist[oó]rico|\blog\b|item de carga|mostre d/i.test(textoVisivel(pergunta));
         const containersPedidos = numerosContainer(pedeHistorico ? pergunta : textoVisivel(pergunta));
@@ -5923,7 +6401,7 @@ export function ChatIa({
           continue;
         }
         if (pedidoSemProcesso(pergunta) && (resposta.tool_calls ?? []).some((chamada) => !EXPLORACAO.has(chamada.function.name))) {
-          const content = "Qual processo? Informe o número, como IM5944-26.";
+          const content = PEDIR_PROCESSO_LOG;
           historico = [...historico, { role: "assistant", content, duracaoMs: duracaoConsulta() }];
           setMensagens(historico);
           setErro("");
@@ -5934,8 +6412,9 @@ export function ChatIa({
         const repeticoes = trechoDaPergunta(historico).filter((item) => item.role === "user" && /Consulte o banco com uma ferramenta agora|Consulte de novo e liste todos/i.test(item.content)).length;
         const pedeLista = pediuNoChat(pergunta);
         const recusouLista = /n[aã]o consigo|n[aã]o me retornou|abr[ae] a tela|outra tela|time de log[ií]stica|n[aã]o devem ser usados/i.test(conteudo);
+        const pediuRecorte = /(?:^|\n)\s*(?:qual|quais|informe|diga|especifique)\b[^\n]{0,130}\b(?:processo|modal(?:idade)?|per[ií]odo|cliente|n[uú]mero|data|atividade)\b[^\n]{0,100}\?/i.test(conteudo.trim());
         const jaConsultou = trechoDaPergunta(historico).some((item) => item.role === "tool");
-        if (!resposta.tool_calls?.length && (pedeDado || pedeLista || recusouLista) && !jaConsultou && repeticoes < 1 && passo < MAX_PASSOS - 1) {
+        if (!pedeOrientacao && !pedidoOperacionalDireto && !faltaProjetoTarefas(fala) && !pediuRecorte && !resposta.tool_calls?.length && (pedeDado || pedeLista || recusouLista) && !jaConsultou && repeticoes < 1 && passo < MAX_PASSOS - 1) {
           historico = [
             ...historico,
             { ...resposta, content: "" },
@@ -6023,15 +6502,15 @@ export function ChatIa({
                   let sql = consultaTotalRef.current || sqlComPeriodo(sqlSemRepetir(args.sql), pergunta);
                   if (!consultaTotalRef.current) args.pergunta = pergunta;
                   if (consultaTotalRef.current || eraAmostra || perguntaDeConjunto(pergunta)) sql = sqlAprovadoInteiro(sql);
-                  if (!consultaTotalRef.current && !pedeGraficoFaturas(assuntoDaPergunta(pergunta, mensagens))) args.previa = true;
+                  if (mostrarPrevia) args.previa = true;
                   args.sql = sql;
                   chamada.function.arguments = JSON.stringify(args);
                 }
                 if (canceladoRef.current) throw new DOMException("Cancelado", "AbortError");
-                resultado = await executar(chamada.function.name, args, controle.signal);
+                resultado = await executar(chamada.function.name, { ...args, perguntaAnterior }, controle.signal);
                 for (let tentativa = 0; tentativa < 2 && /^Erro:.*(timeout|conex|socket|interrompid|demorou)/i.test(resultado); tentativa += 1) {
                   setStatus("Lendo de novo…");
-                  resultado = await executar(chamada.function.name, args, controle.signal);
+                  resultado = await executar(chamada.function.name, { ...args, perguntaAnterior }, controle.signal);
                 }
               }
             } catch (e) {
@@ -6052,7 +6531,7 @@ export function ChatIa({
             return { role: "tool" as const, tool_call_id: chamada.id, content: resultado };
           }),
         );
-        if (!consultaTotalRef.current && !pedeGraficoFaturas(assuntoDaPergunta(pergunta, mensagens))) {
+        if (mostrarPrevia) {
           const amostra = resultados.find((item) => {
             const chamada = resposta.tool_calls?.find((chamada) => chamada.id === item.tool_call_id);
             return chamada?.function.name === "executar_sql" && !item.content.startsWith("Erro:");
@@ -6096,34 +6575,6 @@ export function ChatIa({
           return;
         }
       }
-      if (pedeLog(textoVisivel(pergunta)) && !logDaPergunta) {
-        const contexto = historico
-          .filter((item) => item.role === "user" || item.role === "assistant" || item.role === "tool")
-          .map((item) => item.content)
-          .join("\n");
-        const ids = idsMaritimos(contexto);
-        const containers = numerosContainer(pergunta);
-        if (ids.length || containers.length) {
-          setStatus("Consultando o log…");
-          const args = containers.length ? argsLogDosContainers(containers, contexto) : argsLogDosIds(ids, contexto);
-          try {
-            const resultado = await executar("consultar_log", args, controle.signal);
-            const log = capturarLog();
-            if (log) logDaPergunta = restringirAoProcesso(log, contexto);
-            historico = [
-              ...historico,
-              {
-                role: "assistant",
-                content: "",
-                tool_calls: [{ id: "log-direto", type: "function", function: { name: "consultar_log", arguments: JSON.stringify(args) } }],
-              },
-              { role: "tool", tool_call_id: "log-direto", content: resultado },
-            ];
-          } catch (erro) {
-            if (canceladoRef.current || (erro instanceof DOMException && erro.name === "AbortError")) throw erro;
-          }
-        }
-      }
       let corte = 0;
       for (let i = historico.length - 1; i >= 0; i--) {
         if (historico[i].role === "user" && historico[i].content === pergunta) {
@@ -6135,7 +6586,7 @@ export function ChatIa({
       if (!ultima && logDaPergunta && pedeLog(assuntoDaPergunta(pergunta, mensagens))) {
         const resposta: Extract<Mensagem, { role: "assistant" }> = {
           role: "assistant",
-          content: resumoDoLog(logDaPergunta),
+          content: resumoDoLog(logDaPergunta, fala),
           log: logDaPergunta,
           duracaoMs: duracaoConsulta(),
         };
@@ -6185,7 +6636,7 @@ export function ChatIa({
         else if (temCartao(ultima.content)) {
           const limpo = normalizarCartoes(ultima.content).trim();
           if (limpo) ultima.content = limpo;
-          else if (logDaPergunta) ultima.content = resumoDoLog(logDaPergunta);
+          else if (logDaPergunta) ultima.content = resumoDoLog(logDaPergunta, fala);
           else {
             const daFerramenta = [...historico.slice(corte + 1)]
               .reverse()
@@ -6219,7 +6670,7 @@ export function ChatIa({
         if (explicacao) ultima.content = explicacao;
         else if (logDaPergunta && pedeLog(assuntoDaPergunta(pergunta, mensagens))) {
           ultima.log = logDaPergunta;
-          ultima.content = resumoDoLog(logDaPergunta);
+          ultima.content = resumoDoLog(logDaPergunta, fala);
         } else {
           ultima.content = graficoSePedido(ultima.content, assuntoDaPergunta(pergunta, mensagens));
         }
@@ -6252,29 +6703,33 @@ export function ChatIa({
       }
       avisarConclusao(ultima.content, false);
     } catch (e) {
-      const cancelada = canceladoRef.current || (e instanceof DOMException && e.name === "AbortError");
+      const expirou = controle.signal.reason?.name === "TimeoutError";
+      const cancelada = canceladoRef.current || (!expirou && e instanceof DOMException && e.name === "AbortError");
       if (cancelada) {
         historico = [...historico, { role: "assistant", content: "Consulta cancelada.", duracaoMs: duracaoConsulta() }];
         setMensagens(historico);
         setErro("");
         return;
       }
-      if (entregarDados()) return;
-      const mensagem = e instanceof Error ? e.message : "Falha ao falar com a IA";
+      if (!consultaProcedimentos && entregarDados()) return;
+      const falha = expirou ? controle.signal.reason : e;
+      const mensagem = falha instanceof TypeError ? "A conexão com a IA falhou. Envie a mensagem novamente." : falha instanceof Error ? falha.message : "Falha ao falar com a IA";
       if (/acesso à IA foi removido/i.test(mensagem)) {
         onAcessoRemovido?.();
         return;
       }
+      setMensagens(historico);
       setErro(mensagem);
-      void fetch(`${api}/api/falhas`, {
+      if (!consultaProcedimentos) void fetch(`${api}/api/falhas`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, visao: admin ? visao : setor, pergunta, motivo: mensagem }),
-      });
+      }).catch(() => {});
       avisarConclusao(mensagem, true);
     } finally {
+      window.clearTimeout(prazoResposta);
       const id = conversaIdRef.current;
-      if (id) void gravarConversa(id, historico).then(() => atualizarConversas());
+      if (id) void gravarConversa(id, historico).then(() => atualizarConversas()).catch(() => {});
       setOcupado(false);
       setStatus("");
     }
@@ -6294,7 +6749,7 @@ export function ChatIa({
 
   if (!visivel) return rodape;
 
-  const blocos = blocosDaConversa(mensagens);
+  const blocos = useMemo(() => blocosDaConversa(mensagens), [mensagens]);
   const trechosBusca = palavrasDaBusca(buscaTexto).length
     ? blocos.flatMap((bloco, indice) => {
         const texto = textoParaBusca(bloco.mensagem.content);
@@ -6329,7 +6784,7 @@ export function ChatIa({
               </svg>
             </button>
           </div>
-          {telaLateral === "conversas" || configAberta || memoriaAberta ? (
+          {podeChat && telaLateral === "conversas" || configAberta || memoriaAberta ? (
             <button
               type="button"
               className="chat-lateral-voltar"
@@ -6346,10 +6801,12 @@ export function ChatIa({
               {lateralRecolhida ? null : <span>Voltar</span>}
             </button>
           ) : null}
-          {!lateralRecolhida && telaLateral === "conversas" ? (
-            <>
+          {exibirConversas ? (
+            <section className="chat-painel-conversas" aria-label="Histórico de conversas">
+              <div className="chat-painel-conversas-cabecalho">
               <button
                 type="button"
+                className="chat-conversa-nova"
                 disabled={ocupado}
                 title="Nova conversa"
                 onClick={() => {
@@ -6361,27 +6818,45 @@ export function ChatIa({
                 <span>Nova conversa</span>
               </button>
               <div className="chat-conversas-topo">
-                <p>Conversas</p>
+                <h2>Conversas</h2>
                 {conversas.length > 0 ? (
                   <button type="button" className="chat-limpar" disabled={ocupado} onClick={() => void limparConversas()}>
                     Limpar todas
                   </button>
                 ) : null}
               </div>
-              <ul className="chat-lateral-conversas">
-                {conversas.length === 0 ? <li className="chat-historico-vazio">Nenhuma conversa salva</li> : null}
-                {conversas.map((item) => (
+              <div className="chat-filtro-conversas" role="search" aria-label="Buscar no histórico de conversas">
+                <Icone nome="busca" tamanho={16} />
+                <input ref={filtroConversasRef} type="search" aria-label="Pesquisar conversas" placeholder="Pesquisar conversas"
+                  maxLength={120} value={filtroConversas} onChange={(e) => atualizarFiltroConversas(e.target.value)} />
+                {filtroConversas && <button type="button" className="chat-conversa-limpar-busca" aria-label="Limpar busca"
+                  onClick={() => { atualizarFiltroConversas(""); filtroConversasRef.current?.focus(); }}><Icone nome="fechar" tamanho={14} /></button>}
+              </div>
+              </div>
+              <ul className="chat-lateral-conversas" ref={listaConversasRef} aria-label="Conversas salvas"
+                aria-busy={buscaNoHistorico && !resultadoAtual} onScroll={(e) => { rolagemConversasRef.current = e.currentTarget.scrollTop; }}>
+                {!conversasVisiveis.length && <li className="chat-historico-vazio" role="status">
+                  {buscaNoHistorico && !resultadoAtual ? "Pesquisando…" : resultadoAtual?.falhou ? "Não foi possível pesquisar o histórico." : termoConversas ? "Nenhuma conversa encontrada." : "Nenhuma conversa salva."}
+                </li>}
+                {conversasVisiveis.map((item) => (
                   <li key={item.id}>
-                    <button type="button" className={item.id === conversaId ? "ativo" : ""} onClick={() => void abrirConversa(item.id)}>
-                      {item.titulo}
+                    <button type="button" className={`chat-conversa-item${item.id === conversaId ? " ativo" : ""}`}
+                      aria-current={item.id === conversaId ? "true" : undefined} title={item.titulo} disabled={ocupado}
+                      onClick={() => void abrirConversa(item.id)}>
+                      <Icone nome="conversas" tamanho={16} />
+                      <span className="chat-conversa-detalhes">
+                        <span className="chat-conversa-titulo">{item.titulo}</span>
+                        <time dateTime={item.atualizado}>{formatarDataHora(item.atualizado).split(" ")[0]}</time>
+                      </span>
                     </button>
-                    <button type="button" className="chat-excluir" title="Excluir conversa" onClick={() => void excluirConversa(item.id)}>
-                      ×
+                    <button type="button" className="chat-excluir" title="Excluir conversa" aria-label={`Excluir conversa ${item.titulo}`}
+                      disabled={ocupado} onClick={() => void excluirConversa(item.id)}>
+                      <Icone nome="lixo" tamanho={15} />
                     </button>
                   </li>
                 ))}
               </ul>
-            </>
+            </section>
           ) : (
             <>
           {admin ? (
@@ -6397,9 +6872,11 @@ export function ChatIa({
                   {(
                     [
                       ["comercial", "Comercial"],
+                      ["pricing", "Pricing"],
                       ["operacional", "Operacional"],
                       ["documental", "Documental"],
                       ["financeiro", "Financeiro"],
+                      ["qualidade", "Qualidade"],
                       ["gerencia", "Gerência"],
                     ] as const
                   ).map(([valor, rotulo]) => (
@@ -6407,7 +6884,11 @@ export function ChatIa({
                       <button
                         type="button"
                         className={valor === "comercial" ? (visao === "comercial" || visao === "inside" ? "ativo" : "") : visao === valor ? "ativo" : ""}
-                        onClick={() => onVisao?.(valor)}
+                        disabled={ocupado}
+                        onClick={() => {
+                          if (valor === "qualidade" || areaQualidade) novaConversa();
+                          onVisao?.(valor);
+                        }}
                       >
                         {rotulo}
                       </button>
@@ -6432,7 +6913,7 @@ export function ChatIa({
           ) : null}
           <p>Conta</p>
           <ul className="chat-lateral-menu">
-            <li>
+            <li hidden={!podeChat}>
               <button
                 type="button"
                 disabled={ocupado}
@@ -6451,18 +6932,21 @@ export function ChatIa({
                 type="button"
                 className={inicioAberto ? "ativo" : ""}
                 title="Início"
-                onClick={() => {
-                  setConfigAberta(false);
-                  setMemoriaAberta(false);
-                  setInicioAberto(true);
-                  setTelaLateral("menu");
-                }}
+                onClick={() => abrirVisaoChat(true)}
               >
                 <Icone nome="painel" tamanho={16} />
                 <span>Início</span>
               </button>
             </li>
-            <li>
+            {podeCerebro && (
+              <li>
+                <button type="button" title="Cérebro da IA" aria-haspopup="dialog" onClick={() => setCerebroAberto(true)}>
+                  <IconeCerebro />
+                  <span>Cérebro da IA</span>
+                </button>
+              </li>
+            )}
+            <li hidden={!podeChat}>
               <button
                 type="button"
                 disabled={ocupado}
@@ -6486,7 +6970,7 @@ export function ChatIa({
                 <span>Sou novo por aqui</span>
               </button>
             </li>
-            <li>
+            <li hidden={!podeChat}>
               <button
                 type="button"
                 title="Conversas"
@@ -6502,7 +6986,7 @@ export function ChatIa({
                 <span>Conversas</span>
               </button>
             </li>
-            <li>
+            <li hidden={!podeChat}>
               <button
                 type="button"
                 className={sobreTela ? "ativo" : ""}
@@ -6545,6 +7029,41 @@ export function ChatIa({
                 {lateralRecolhida ? null : <span>Sair</span>}
               </button>
             ) : null}
+            <button
+              type="button"
+              className="chat-lateral-tema"
+              role="switch"
+              aria-label="Modo claro"
+              aria-checked={temaClaro}
+              title={acaoTema}
+              onClick={() => {
+                const claro = !temaClaro;
+                document.documentElement.classList.toggle("tema-claro", claro);
+                document.documentElement.classList.toggle("tema-escuro", !claro);
+                setTemaClaro(claro);
+                try {
+                  localStorage.setItem("maicon-tema", claro ? "claro" : "escuro");
+                } catch {
+                  // O tema continua disponível quando o armazenamento está bloqueado.
+                }
+              }}
+            >
+              <span className="chat-lateral-tema-trilho" aria-hidden="true">
+                <span className="chat-lateral-tema-indicador">
+                  <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor"
+                    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    {temaClaro ? (
+                      <>
+                        <circle cx="12" cy="12" r="4" />
+                        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4" />
+                      </>
+                    ) : (
+                      <path d="M20.6 14.1A8.8 8.8 0 0 1 9.9 3.4 8.8 8.8 0 1 0 20.6 14.1Z" />
+                    )}
+                  </svg>
+                </span>
+              </span>
+            </button>
             {admin ? (
               <button
                 type="button"
@@ -6556,7 +7075,6 @@ export function ChatIa({
                   setInicioAberto(false);
                   setConfigAberta((v) => !v);
                   void carregarChaves();
-                  void carregarContas();
                   void fetch(`${api}/api/revisao?email=${encodeURIComponent(email)}`)
                     .then((resp) => resp.json())
                     .then((dados) => {
@@ -6581,23 +7099,43 @@ export function ChatIa({
           </div>
         </aside>
       ) : null}
-      <div className={`chat-janela${inicioAberto ? " inicio-ativa" : ""}`} role="dialog" aria-label={inicioAberto ? "Início" : "Assistente IA"}>
+      <div className={`chat-janela${inicioAberto ? " inicio-ativa" : ""}`} role="dialog" aria-label={inteligenciaAberta ? "Inteligência" : inicioAberto ? "Início" : "Assistente IA"}>
         <header className="chat-cab">
           <div className="chat-identidade">
             <div>
-              <div className="chat-titulo-linha">
+              {fixo && (podeChat || podeInteligencia) ? (
+                <nav className="chat-cab-visoes" aria-label="Visões do chat">
+                  {podeChat && (
+                    <button type="button" aria-current={!inicioAberto && !inteligenciaAberta && !configAberta && !memoriaAberta ? "page" : undefined}
+                      onClick={() => abrirVisaoChat(false)}>
+                      <Icone nome="conversas" tamanho={15} />
+                      Chat
+                    </button>
+                  )}
+                  {podeInteligencia && (
+                    <button type="button" aria-current={inteligenciaAberta ? "page" : undefined} onClick={abrirInteligencia}>
+                      <Icone nome="grafico" tamanho={15} />
+                      Inteligência
+                    </button>
+                  )}
+                </nav>
+              ) : (
                 <strong>{inicioAberto ? "Início" : fixo ? "Maicon AI" : "Assistente IA"}</strong>
-              </div>
+              )}
               {fixo ? (
                 <span className="chat-papel">
                   {!acessoConfirmado
                     ? "Confirmando acesso"
+                    : areaQualidade
+                      ? "Qualidade"
+                    : (admin ? visao : setor) === "ti"
+                      ? "TI"
+                    : (admin ? visao : setor) === "pricing"
+                      ? "Pricing"
                     : admin && visao === "financeiro"
                       ? "Financeiro"
                       : admin && visao === "gerencia"
                         ? "Gerência"
-                      : admin && visao === "ti"
-                        ? "TI"
                       : admin && visao === "atividades"
                         ? "Atividades"
                       : admin && visao === "documental"
@@ -6623,7 +7161,7 @@ export function ChatIa({
                                   : "Acesso limitado"}
                 </span>
               ) : null}
-              {!inicioAberto ? (
+              {!inicioAberto && !inteligenciaAberta ? (
             <div className={`chat-busca${buscaAberta ? " aberta" : ""}`} ref={buscaCaixaRef}>
                 {buscaAberta ? (
                   <>
@@ -6663,7 +7201,7 @@ export function ChatIa({
                             className={buscaAlvo === item.indice ? "ativo" : ""}
                             onClick={() => {
                               setBuscaAlvo(item.indice);
-                              document.getElementById(`chat-msg-${item.indice}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+                              rolarParaMensagem(item.indice);
                               setBuscaAberta(false);
                             }}
                           >
@@ -6698,31 +7236,7 @@ export function ChatIa({
             {fixo ? (
               <div className="chat-cab-perfil">
                 <em>
-                  <b>
-                    <label className="chat-tema-toggle" title={temaClaro ? "Modo escuro" : "Modo claro"}>
-                      <input
-                        className="chat-tema-input"
-                        type="checkbox"
-                        checked={temaClaro}
-                        aria-label={temaClaro ? "Ativar modo escuro" : "Ativar modo claro"}
-                        onChange={() => {
-                          const claro = !temaClaro;
-                          document.documentElement.classList.toggle("tema-claro", claro);
-                          document.documentElement.classList.toggle("tema-escuro", !claro);
-                          localStorage.setItem("maicon-tema", claro ? "claro" : "escuro");
-                          setTemaClaro(claro);
-                        }}
-                      />
-                      <svg className="chat-tema-icon chat-tema-icon--moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden>
-                        <path fill="currentColor" d="M16 13.2A6.2 6.2 0 0 1 9.4 6 6.5 6.5 0 1 0 16.8 14a6 6 0 0 1-.8-.8z" />
-                      </svg>
-                      <svg className="chat-tema-icon chat-tema-icon--sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden>
-                        <circle cx="12" cy="12" r="4" fill="currentColor" />
-                        <path fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" />
-                      </svg>
-                    </label>
-                    {nome.trim() || email}
-                  </b>
+                  <b>{nome.trim() || email}</b>
                   {new Date().toLocaleDateString("pt-BR")}
                 </em>
                 {foto ? (
@@ -6741,7 +7255,6 @@ export function ChatIa({
                       setMemoriaAberta(false);
                       setConfigAberta((v) => !v);
                       void carregarChaves();
-                      void carregarContas();
                     }}
                     title="Chaves de IA"
                   >
@@ -6758,8 +7271,9 @@ export function ChatIa({
         </header>
 
         {contaAberta ? (
-          <div className="chat-modal" onClick={() => setContaAberta(null)}>
-            <div className="chat-modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="chat-modal chat-modal-permissoes" onClick={() => setContaAberta(null)}>
+            <div className="chat-modal-card chat-conta-modal" role="dialog" aria-modal="true"
+              aria-label="Permissões da conta" onClick={(e) => e.stopPropagation()}>
               <header>
                 <div className="chat-conta-quem">
                   <AvatarConta nome={contaAberta.nome} email={contaAberta.email} foto={contaAberta.foto} grande />
@@ -6768,100 +7282,145 @@ export function ChatIa({
                     <small>{contaAberta.email}</small>
                   </div>
                 </div>
-                <button type="button" className="chat-acao icone" onClick={() => setContaAberta(null)} title="Fechar">
+                <button type="button" className="chat-acao icone" onClick={() => setContaAberta(null)} aria-label="Fechar permissões" title="Fechar">
                   <Icone nome="fechar" tamanho={18} />
                 </button>
               </header>
-              <label className="chat-conta-papel">
-                Papel
-                <select
-                  value={contaAberta.adminFixo ? "admin" : contaAberta.papel}
-                  disabled={contaAberta.adminFixo}
-                  onChange={(e) => alterarConta({ papel: e.target.value })}
-                >
-                  <option value="usuario">Usuário</option>
-                  <option value="admin">Administrador</option>
-                </select>
-              </label>
-              <label className="chat-conta-papel">
-                Setor
-                <select
-                  value={contaAberta.setorManual || "auto"}
-                  disabled={contaAberta.adminFixo}
-                  onChange={(e) => alterarConta({ setorManual: e.target.value })}
-                >
-                  <option value="auto">Automático, pelo cargo</option>
-                  <option value="inside">Inside sales</option>
-                  <option value="comercial">Vendedor</option>
-                  <option value="operacional">Operacional</option>
-                  <option value="documental">Documental</option>
-                  <option value="financeiro">Financeiro</option>
-                  <option value="gerencia">Gerência (todos os setores)</option>
-                </select>
-              </label>
-              <label className="chat-conta-papel">
-                Operação
-                <select
-                  value={contaAberta.modalidadeManual || "auto"}
-                  disabled={contaAberta.adminFixo || contaAberta.papel === "admin"}
-                  onChange={(e) => alterarConta({ modalidadeManual: e.target.value })}
-                >
-                  <option value="auto">Automática, pelos processos</option>
-                  <option value="todas">Todas (IA, EA, IM e EM)</option>
-                  <option value="IA">IA — importação aérea</option>
-                  <option value="EA">EA — exportação aérea</option>
-                  <option value="IM">IM — importação marítima</option>
-                  <option value="EM">EM — exportação marítima</option>
-                </select>
-              </label>
-              <div className="chat-conta-grupo">
-                <span>Pode ver</span>
-                <div className="chat-conta-opcoes">
-                  {(
-                    [
-                      ["verLog", "Log"],
-                      ["verMemoria", "Memória"],
-                      ["verPendencias", "Pendências"],
-                      ["verConsulta", "Consulta SQL"],
-                      ["fazerRelatorio", "Ver relatórios"],
-                    ] as const
-                  ).map(([campo, rotulo]) => (
-                    <label key={campo} className="chat-conta-opcao">
-                      <input
-                        type="checkbox"
-                        checked={contaAberta.papel === "admin" || contaAberta[campo]}
-                        disabled={contaAberta.adminFixo || contaAberta.papel === "admin"}
-                        onChange={(e) => alterarConta({ [campo]: e.target.checked })}
-                      />
-                      {rotulo}
-                    </label>
-                  ))}
+              <div className="chat-conta-modal-corpo">
+                <div className="chat-conta-campos">
+                  <label className="chat-conta-papel">
+                    Papel
+                    <select
+                      value={contaAberta.adminFixo ? "admin" : contaAberta.papel}
+                      disabled={contaAberta.adminFixo}
+                      onChange={(e) => alterarConta({ papel: e.target.value })}
+                    >
+                      <option value="usuario">Usuário</option>
+                      <option value="admin">Administrador</option>
+                    </select>
+                  </label>
+                  {contaAberta.papel!=="admin"&&<label className="chat-conta-papel">
+                    Nível de acesso à IA
+                    <select value={contaAberta.nivelIa??"personalizado"}
+                      onChange={e=>alterarConta({nivelIa:e.target.value as "personalizado"|"consulta"|"analise"|"bloqueado"})}>
+                      <option value="personalizado">Personalizado</option>
+                      <option value="consulta">Consulta básica</option>
+                      <option value="analise">Análise e relatórios</option>
+                      <option value="bloqueado">Bloqueado</option>
+                    </select>
+                  </label>}
+                  <label className="chat-conta-papel">
+                    Setor
+                    <select
+                      value={contaAberta.setorManual || "auto"}
+                      disabled={contaAberta.adminFixo}
+                      onChange={(e) => alterarConta({ setorManual: e.target.value })}
+                    >
+                      <option value="auto">Automático</option>
+                      <option value="inside">Inside sales</option>
+                      <option value="pricing">Pricing</option>
+                      <option value="comercial">Vendedor</option>
+                      <option value="operacional">Operacional</option>
+                      <option value="documental">Documental</option>
+                      <option value="financeiro">Financeiro</option>
+                      <option value="qualidade">Qualidade</option>
+                      <option value="gerencia">Gerência (todos os setores)</option>
+                      <option value="atividades">Atividades</option>
+                      <option value="ti">TI</option>
+                      <option value="geral">Geral</option>
+                    </select>
+                    {(!contaAberta.setorManual || contaAberta.setorManual === "auto") && (
+                      <small className="chat-conta-dica">Pela equipe de tarefas e pelo cargo.</small>
+                    )}
+                  </label>
+                  <label className="chat-conta-papel">
+                    Operação
+                    <select
+                      value={contaAberta.modalidadeManual || "auto"}
+                      disabled={contaAberta.adminFixo || contaAberta.papel === "admin"}
+                      onChange={(e) => alterarConta({ modalidadeManual: e.target.value })}
+                    >
+                      <option value="auto">Automática, pelos processos</option>
+                      <option value="todas">Todas (IA, EA, IM e EM)</option>
+                      <option value="IA">IA — importação aérea</option>
+                      <option value="EA">EA — exportação aérea</option>
+                      <option value="IM">IM — importação marítima</option>
+                      <option value="EM">EM — exportação marítima</option>
+                    </select>
+                  </label>
+                  <label className="chat-conta-papel chat-conta-escopo">
+                    Acesso aos processos
+                    <select value={contaAberta.escopoProcessos ?? "auto"}
+                      disabled={contaAberta.papel==="admin" || contaAberta.adminFixo}
+                      onChange={e=>alterarConta({escopoProcessos:e.target.value as "auto" | "vinculados" | "amplo"})}>
+                      <option value="auto">{contaAberta.papel === "admin" ? "Acesso amplo de administrador" : "Automático"}</option>
+                      <option value="vinculados">Somente processos vinculados</option>
+                      <option value="amplo">Todos os processos permitidos</option>
+                    </select>
+                    {contaAberta.papel !== "admin" && (!contaAberta.escopoProcessos || contaAberta.escopoProcessos === "auto") && (
+                      <small className="chat-conta-dica">Somente processos vinculados. Gerência tem acesso amplo.</small>
+                    )}
+                  </label>
                 </div>
+                <PreviaAcessoConta atual={previaConta} />
+                {(contaAberta.papel === "admin" || !contaAberta.nivelIa || contaAberta.nivelIa === "personalizado") && (
+                  <div className="chat-conta-permissoes">
+                    <div className="chat-conta-grupo">
+                      <span>Pode ver</span>
+                      <div className="chat-conta-opcoes">
+                        {(
+                          [
+                            ["verLog", "Log"],
+                            ["verMemoria", "Memória"],
+                            ["verPendencias", "Fila de pendências"],
+                            ["verInteligencia", "Inteligência"],
+                            ["verChat", "Chat"],
+                            ["verConsulta", "Consulta SQL"],
+                            ["fazerRelatorio", "Ver relatórios"],
+                          ] as const
+                        ).map(([campo, rotulo]) => (
+                          <label key={campo} className="chat-conta-opcao">
+                            <input
+                              type="checkbox"
+                              checked={contaAberta.papel === "admin" || contaAberta[campo]}
+                              disabled={contaAberta.adminFixo || contaAberta.papel === "admin"}
+                              onChange={(e) => alterarConta({ [campo]: e.target.checked })}
+                            />
+                            {rotulo}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="chat-conta-grupo">
+                      <span>Pode fazer</span>
+                      <div className="chat-conta-opcoes">
+                        {(
+                          [
+                            ["fazerLog", "Solicitar log"],
+                            ["fazerMemoria", "Gravar memória"],
+                            ["fazerSql", "SQL livre"],
+                            ["fazerExcel", "Extrair Excel"],
+                          ] as const
+                        ).map(([campo, rotulo]) => (
+                          <label key={campo} className="chat-conta-opcao">
+                            <input
+                              type="checkbox"
+                              checked={campo === "fazerExcel" ? Boolean(contaAberta[campo]) : contaAberta.papel === "admin" || contaAberta[campo]}
+                              disabled={campo !== "fazerExcel" && (contaAberta.adminFixo || contaAberta.papel === "admin")}
+                              onChange={(e) => alterarConta({ [campo]: e.target.checked })}
+                            />
+                            {rotulo}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                <PermissoesInteligenciaConta atual={previaConta} admin={contaAberta.papel === "admin"}
+                  adminFixo={Boolean(contaAberta.adminFixo)} ajustes={contaAberta.ajustesInteligencia ?? {}}
+                  aoAlterar={(ajustesInteligencia) => alterarConta({ ajustesInteligencia })} />
               </div>
-              <div className="chat-conta-grupo">
-                <span>Pode fazer</span>
-                <div className="chat-conta-opcoes">
-                  {(
-                    [
-                      ["fazerLog", "Solicitar log"],
-                      ["fazerMemoria", "Gravar memória"],
-                      ["fazerSql", "SQL livre"],
-                      ["fazerExcel", "Extrair Excel"],
-                    ] as const
-                  ).map(([campo, rotulo]) => (
-                    <label key={campo} className="chat-conta-opcao">
-                      <input
-                        type="checkbox"
-                        checked={campo === "fazerExcel" ? Boolean(contaAberta.fazerExcel) : contaAberta.papel === "admin" || contaAberta[campo]}
-                        disabled={campo === "fazerExcel" ? false : contaAberta.adminFixo || contaAberta.papel === "admin"}
-                        onChange={(e) => alterarConta({ [campo]: e.target.checked })}
-                      />
-                      {rotulo}
-                    </label>
-                  ))}
-                </div>
-              </div>
-              <div className="chat-modal-acoes">
+              <footer className="chat-modal-acoes">
                 {contaAberta.adminFixo || contaAberta.email === email ? (
                   <small>{contaAberta.adminFixo ? "Administrador fixo" : "Sua conta"}</small>
                 ) : (
@@ -6869,10 +7428,10 @@ export function ChatIa({
                     Excluir usuário
                   </button>
                 )}
-                <button type="button" className="chat-acao" onClick={() => void salvarConta(contaAberta)}>
+                <button type="button" className="chat-acao chat-conta-salvar" onClick={() => void salvarConta(contaAberta)}>
                   Salvar
                 </button>
-              </div>
+              </footer>
             </div>
           </div>
         ) : null}
@@ -6904,7 +7463,28 @@ export function ChatIa({
           </div>
         ) : null}
 
-        {configAberta ? (
+        {pode.log && !inteligenciaAberta && !configAberta && alertasLog.length > 0 && (
+          <details className="chat-log-alertas">
+            <summary aria-live="polite">{alertasLog.length} {alertasLog.length === 1 ? "aviso do Log" : "avisos do Log"}</summary>
+            <ul>{alertasLog.map((alerta) => <li key={alerta.id}>
+              <button type="button" className="chat-ver-consulta" disabled={ocupado || Boolean(conversaDe)} onClick={() => {
+                const dia = formatarDataHora(alerta.quando).split(" ")[0];
+                void enviar(`Mostre o log do campo ${alerta.rotulo} no processo ${alerta.processo} em ${dia}`);
+              }}>{alerta.processo} · {alerta.rotulo} · {formatarDataHora(alerta.quando)}
+                {alerta.campo==="Data_Previsao_Chegada_Navio" && alerta.anterior!==undefined &&
+                  <span> · {formatarDatasNoTexto(alerta.anterior || "Sem previsão")} → {formatarDatasNoTexto(alerta.atual || "Sem previsão")}</span>}
+              </button>
+              {alerta.campo==="Data_Previsao_Chegada_Navio" && <a href={`/inteligencia?ferramenta=mapa&processo=${encodeURIComponent(alerta.processo)}`}>Abrir embarque</a>}
+            </li>)}</ul>
+          </details>
+        )}
+        {podeCerebro && cerebroAberto && <CerebroIa onFechar={() => setCerebroAberto(false)} />}
+        {podeInteligencia && <PainelInteligencia key={acoesInteligencia.join(",")} visivel={inteligenciaAberta}
+          acoes={acoesInteligencia} documentos={podeImprimir ? {
+            imprimir: () => setBibliotecaImpressao({}),
+            editar: permissoes?.editarModelosPdf ? () => abrirEditorPdf() : undefined,
+          } : undefined}/>}
+        {inteligenciaAberta ? null : configAberta ? (
           <div className={`chat-mensagens${abaConfig === "sqlite" ? " chat-mensagens-sqlite" : abaConfig === "consumo" ? " chat-mensagens-consumo" : ""}`}>
             <div className={`chat-coluna${abaConfig === "sqlite" ? " chat-coluna-larga" : ""}`}>
               <div className="chat-config-abas" role="tablist" aria-label="Configurações">
@@ -7126,7 +7706,10 @@ export function ChatIa({
                       const repetido = !nome || nome.toLowerCase() === conta.email.toLowerCase();
                       return (
                         <li key={conta.email}>
-                          <button type="button" className="chat-conta-linha" onClick={() => setContaAberta({ ...conta })}>
+                          <button type="button" className="chat-conta-linha" onClick={() => {
+                            camposContaEditados.current.clear();
+                            setContaAberta({ ...conta });
+                          }}>
                             <AvatarConta nome={nome} email={conta.email} foto={conta.foto} />
                             <span>
                               <strong>{repetido ? conta.email : nome}</strong>
@@ -7134,7 +7717,7 @@ export function ChatIa({
                             </span>
                             <em>
                               {conta.adminFixo || conta.papel === "admin" ? "Administrador" : "Usuário"}
-                              {conta.setorManual === "inside" ? " · Inside" : conta.setorManual === "comercial" ? " · Vendedor" : conta.setorManual === "operacional" ? ` · Operacional${["IA", "EA", "IM", "EM"].includes(conta.modalidadeManual || "") ? ` ${conta.modalidadeManual}` : conta.modalidadeManual === "todas" ? " · todas" : ""}` : conta.setorManual === "documental" ? " · Documental" : conta.setorManual === "financeiro" ? " · Financeiro" : conta.setorManual === "gerencia" ? " · Gerência" : ""}
+                              {conta.setorManual === "inside" ? " · Inside" : conta.setorManual === "comercial" ? " · Vendedor" : conta.setorManual === "pricing" ? " · Pricing" : conta.setorManual === "operacional" ? ` · Operacional${["IA", "EA", "IM", "EM"].includes(conta.modalidadeManual || "") ? ` ${conta.modalidadeManual}` : conta.modalidadeManual === "todas" ? " · todas" : ""}` : conta.setorManual === "documental" ? " · Documental" : conta.setorManual === "financeiro" ? " · Financeiro" : conta.setorManual === "gerencia" ? " · Gerência" : ""}
                             </em>
                           </button>
                         </li>
@@ -7429,7 +8012,7 @@ export function ChatIa({
             }}
           />
         ) : (
-          <div className="chat-mensagens">
+          <div className="chat-mensagens" ref={mensagensRolagemRef}>
             <div className="chat-coluna">
               {blocos.length === 0 ? (
                 <div className="chat-boas-vindas">
@@ -7453,10 +8036,49 @@ export function ChatIa({
                     </div>
                   </div>
                   </div>
+                  {!areaQualidade && email && podeChat && !conversaDe && !resumoDispensado && <ResumoProcessosChat
+                    key={JSON.stringify([api, email, admin ? visao : setor])} api={api} visao={admin ? visao : setor}
+                    onDispensar={() => setResumoDispensado(true)}
+                    onPerguntar={pergunta => void enviar(pergunta)} />}
                 </div>
               ) : null}
 
               {blocos.map((bloco, i) => {
+                if (bloco.mensagem.role === "assistant" && bloco.mensagem.procedimentos) {
+                  const resposta = bloco.mensagem;
+                  const pergunta = blocos.slice(0, i).reverse().find((item) => item.mensagem.role === "user")?.mensagem;
+                  const opcoes = resposta.opcoesProcedimentos ?? [];
+                  const podeConsultarNovamente = resposta.procedimentoArquivado && pergunta?.role === "user" && !conversaDe;
+                  return (
+                    <div key={i} id={`chat-msg-${i}`} className={`chat-linha${buscaAlvo === i ? " busca-alvo" : ""}`}>
+                      <div className="chat-msg chat-assistant">
+                        <CabecalhoResposta agente={nomesDosAgentes.qualidade} />
+                        <TextoResposta texto={resposta.content} somenteLeitura />
+                        {opcoes.length > 0 && (
+                          <OpcoesProcedimentos opcoes={opcoes} bloqueadas={ocupado || Boolean(conversaDe)}
+                            onSelecionar={(opcao) => void enviar(opcao.titulo, null, false, { id: opcao.id })} />
+                        )}
+                        {(!resposta.procedimentoArquivado || podeConsultarNovamente) && (
+                          <div className="chat-consulta-linha">
+                            {podeConsultarNovamente && (
+                              <button type="button" className="chat-ver-consulta" disabled={ocupado}
+                                onClick={() => void enviar(pergunta.content, null, false, { id: pergunta.procedimentoId })}>
+                                Consultar novamente
+                              </button>
+                            )}
+                            {!resposta.procedimentoArquivado && (
+                              <CopiarResposta copiada={respostaCopiada === i} onCopiar={() =>
+                                void copiarResposta([resposta.content, ...opcoes.map(rotuloProcedimento)].join("\n\n"), i)} />
+                            )}
+                            {resposta.duracaoMs ? (
+                              <span className="chat-tempo" title="Tempo de resposta">{formatarDuracao(resposta.duracaoMs)}</span>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
                 const pedidoUsuario =
                   blocos
                     .slice(0, i)
@@ -7467,6 +8089,13 @@ export function ChatIa({
                   Boolean(bloco.mensagem.relatorio) &&
                   (("pedidoRelatorio" in bloco.mensagem && bloco.mensagem.pedidoRelatorio) ||
                     /^\s*pedir relat[oó]rio/i.test(pedidoUsuario));
+                const log = bloco.mensagem.role === "assistant" ? bloco.mensagem.log : undefined;
+                const assuntoLog = bloco.mensagem.role === "assistant" && numeroSolto(pedidoUsuario)
+                  ? assuntoDaPergunta(pedidoUsuario, blocos.slice(0, i - 1).map((item) => item.mensagem)) : textoVisivel(pedidoUsuario);
+                const logEmTexto = bloco.mensagem.role === "assistant" && Boolean(log?.campo || pedeResumoDoLog(assuntoLog));
+                const logRecente = logEmTexto && !log ? logDoTexto(normalizarCartoes(bloco.mensagem.content)) : null;
+                const dia = bloco.mensagem.role === "assistant" ? diaDoTexto(bloco.mensagem.content) : null;
+                const textoDaResposta = dia ? resumoDoDia(dia, textoVisivel(pedidoUsuario)) : logRecente ? explicarLog(logRecente).texto : bloco.mensagem.content;
                 const mostrarTabela = usarTabelaConsulta(bloco.linhas, bloco.mensagem.content, pediuTextoParaEnviar(pedidoUsuario));
                 return bloco.mensagem.role === "assistant" &&
                 !("log" in bloco.mensagem && bloco.mensagem.log) &&
@@ -7474,7 +8103,7 @@ export function ChatIa({
                 (!normalizarCartoes(bloco.mensagem.content) || catalogoInterno(bloco.mensagem.content)) ? null : bloco.mensagem.role === "assistant" ? (
                   <div key={i} id={`chat-msg-${i}`} className={`chat-linha${buscaAlvo === i ? " busca-alvo" : ""}`}>
                     <div className="chat-msg chat-assistant">
-                      <CabecalhoResposta />
+                      <CabecalhoResposta agente={bloco.agente ? nomesDosAgentes[bloco.agente] : undefined} />
                       {"previa" in bloco.mensagem && bloco.mensagem.previa ? (
                         <PreviaRelatorio
                           previa={bloco.mensagem.previa}
@@ -7482,15 +8111,16 @@ export function ChatIa({
                           onAprovar={() => aprovarPrevia(bloco.mensagem.role === "assistant" && bloco.mensagem.previa ? bloco.mensagem.previa.sql : "")}
                         />
                       ) : null}
-                      {"log" in bloco.mensagem && bloco.mensagem.log ? (
-                        <LogCard log={cartaoDoHistorico(bloco.mensagem.log)} />
-                      ) : pediuRelatorio || ("previa" in bloco.mensagem && bloco.mensagem.previa) ? null : (
+                      {logRecente ? (
+                        <ResumoLogTexto log={logRecente} />
+                      ) : log || pediuRelatorio || ("previa" in bloco.mensagem && bloco.mensagem.previa) ? null : (
                         <>
                           <Markdown
+                            pergunta={textoVisivel(pedidoUsuario)}
                             abrirHeadCargo={admin}
                             ocultarSql={!admin}
                             semStatus={(admin ? (visao === "inside" ? "comercial" : visao === "tudo" ? "gerencia" : visao) : setor) === "operacional"}
-                            textoCorrido={pediuTextoParaEnviar(pedidoUsuario)}
+                            textoCorrido={pediuTextoParaEnviar(pedidoUsuario) || Boolean(pedidoOrientacaoAtividades(textoVisivel(pedidoUsuario)))}
                             ocupado={ocupado}
                             aoConcluir={
                               admin
@@ -7515,19 +8145,27 @@ export function ChatIa({
                           {mostrarTabela ? <ListaConsulta linhas={bloco.linhas} calculos={bloco.calculos} /> : null}
                         </>
                       )}
-                      {pode.log && "log" in bloco.mensagem && bloco.mensagem.log ? (
-                        <div className="chat-relatorio">
-                          <button
-                            type="button"
-                            className="chat-pdf"
-                            onClick={() => {
-                              if ("log" in bloco.mensagem && bloco.mensagem.log) onImprimirLog(bloco.mensagem.log);
-                            }}
-                          >
-                            Imprimir histórico
-                          </button>
+                      {log && <LogProcesso log={log} montarCartao={(filtrado) => cartaoDoHistorico(filtrado, filtrado.eventos.length)}
+                        onImprimir={pode.log ? onImprimirLog : undefined} api={api} permiteAlertas={pode.log && !conversaDe}
+                        onAlertas={() => setRevisaoAlertasLog((atual) => atual + 1)} comparar={compararLog(assuntoLog)}
+                        configurar={configurarAlertasLog(assuntoLog)} ocultarLinha={logEmTexto} />}
+                      {pode.log && pedeLog(pedidoUsuario) && (bloco.mensagem.content === PEDIR_PROCESSO_LOG ||
+                        (!processosDoLog(pedidoUsuario).length && /\b(?:qual processo|qual (?:é )?o número do processo|informe o número do processo)\b/i.test(bloco.mensagem.content))) && (
+                        <div className="chat-log-sugestoes" role="group" aria-label="Sugestões para consultar o log">
+                          <div className="chat-log-sugestoes-grade">
+                            {SUGESTOES_LOG.map(({ rotulo, pergunta, icone }) => (
+                              <button key={rotulo} type="button" disabled={ocupado || Boolean(conversaDe)} onClick={() => {
+                                setTexto(`${pergunta} `);
+                                entradaRef.current?.focus();
+                              }}>
+                                <span className="chat-log-icone"><Icone nome={icone} tamanho={16} /></span>
+                                <span>{rotulo}</span>
+                                <svg className="chat-log-sugestao-seta" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 8h9m-3-3 3 3-3 3" /></svg>
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      ) : null}
+                      )}
                       {pediuRelatorio && bloco.mensagem.role === "assistant" && bloco.mensagem.relatorio ? (
                         <>
                         <button type="button" className="chat-ver-consulta" onClick={() => guardarRelatorio(pedidoUsuario)}>
@@ -7563,16 +8201,17 @@ export function ChatIa({
                             </button>
                           ) : null}
                           {bloco.mensagem.content.trim() ? (
-                            <button type="button" className="chat-ver-consulta chat-copiar-resposta" title={respostaCopiada === i ? "Copiado" : "Copiar resposta"} aria-label={respostaCopiada === i ? "Copiado" : "Copiar resposta"} onClick={() => void copiarResposta(bloco.mensagem.content, i)}>
-                              <IconeAcaoResposta nome={respostaCopiada === i ? "copiado" : "copiar"} />
-                            </button>
+                            <CopiarResposta copiada={respostaCopiada === i} onCopiar={() => {
+                              const filtrado = document.getElementById(`chat-msg-${i}`)?.querySelector<HTMLElement>("[data-resumo-log]")?.dataset.resumoLog;
+                              void copiarResposta(filtrado ?? textoDaResposta, i);
+                            }} />
                           ) : null}
                           {bloco.mensagem.content.trim() && !(ocupado && i === blocos.length - 1) ? (
                             <AvaliacaoResposta
                               pergunta={textoVisivel(
                                 [...blocos.slice(0, i)].reverse().find((b) => b.mensagem.role === "user")?.mensagem.content ?? "",
                               )}
-                              resposta={bloco.mensagem.content}
+                              resposta={textoDaResposta}
                               visao={admin ? visao : setor}
                             />
                           ) : null}
@@ -7617,12 +8256,11 @@ export function ChatIa({
                 </div>
               ) : null}
               {erro ? <p className="chat-erro">{erro}</p> : null}
-              <div ref={fimRef} />
             </div>
           </div>
         )}
 
-        {inicioAberto || configAberta ? null : (
+        {inicioAberto || configAberta || inteligenciaAberta ? null : (
           <div className={`chat-gaveta${consultasAbertas ? " aberta" : ""}${blocos.length > 0 && !consultasAbertas ? " so-seta" : ""}`}>
             <button
               type="button"
@@ -7639,7 +8277,7 @@ export function ChatIa({
             <div className="chat-gaveta-miolo" id="chat-consultas">
               <div className="chat-coluna">
                   <div className="chat-abertura">
-                    {pode.relatorio ? (
+                    {pode.relatorio && !areaQualidade ? (
                     <div className="chat-abertura-troca" role="tablist" aria-label="Tipo de consulta">
                       <button
                         type="button"
@@ -7661,7 +8299,7 @@ export function ChatIa({
                       </button>
                     </div>
                     ) : null}
-                    {pode.relatorio && abaAbertura === "relatorios" ? (
+                    {pode.relatorio && !areaQualidade && abaAbertura === "relatorios" ? (
                       <>
                         {relatoriosSalvos.length ? (
                           <div className="chat-abertura-grupo">
@@ -7673,8 +8311,7 @@ export function ChatIa({
                                     type="button"
                                     disabled={ocupado}
                                     onClick={() => {
-                                      modoRelatorioRef.current = true;
-                                      void enviar(item.pergunta);
+                                      void enviar(item.pergunta, null, true);
                                     }}
                                   >
                                     <span className="chat-abertura-icone">
@@ -7703,8 +8340,7 @@ export function ChatIa({
                                   type="button"
                                   disabled={ocupado}
                                   onClick={() => {
-                                    modoRelatorioRef.current = true;
-                                    void enviar(item.pergunta);
+                                    void enviar(item.pergunta, null, true);
                                   }}
                                 >
                                   <span className="chat-abertura-icone">
@@ -7726,8 +8362,7 @@ export function ChatIa({
                               type="button"
                               disabled={ocupado}
                               onClick={() => {
-                                modoRelatorioRef.current = true;
-                                void enviar("Pedir relatório");
+                                void enviar("Pedir relatório", null, true);
                               }}
                             >
                               <span className="chat-abertura-icone">
@@ -7750,12 +8385,21 @@ export function ChatIa({
                             (pode.log ? SUGESTOES : SUGESTOES.filter((s) => s.titulo === "Cliente do processo")),
                         },
                       ].map((grupo) => {
-                        const itens = grupo.itens.filter((s) => !permissoes?.semComissao || !/comiss/i.test(s.titulo));
-                        if (!itens.length) return null;
+                        const itens = grupo.itens.filter(sugestaoPermitida);
+                        if (!itens.length && !podeCerebro) return null;
                         return (
                           <div key={grupo.nome || "atalhos"} className="chat-abertura-grupo">
-                            {grupo.nome || !pode.relatorio ? <span>{grupo.nome || "Consultas prontas"}</span> : null}
+                            {grupo.nome || !pode.relatorio || areaQualidade ? <span>{grupo.nome || "Consultas prontas"}</span> : null}
                             <div className="chat-abertura-opcoes">
+                              {podeCerebro && (
+                                <button type="button" aria-haspopup="dialog" onClick={() => setCerebroAberto(true)}>
+                                  <span className="chat-abertura-icone"><IconeCerebro tamanho={19} /></span>
+                                  <span className="chat-abertura-texto">
+                                    <strong>Cérebro da IA</strong>
+                                    <small>Veja os agentes, as integrações e a memória do Maicon.</small>
+                                  </span>
+                                </button>
+                              )}
                               {comProcesso(
                                 itens,
                                 painel?.processos?.find((item) => item.processo && !/TESTE|DEMU/i.test(item.processo))?.processo ?? "",
@@ -7782,7 +8426,7 @@ export function ChatIa({
           </div>
         )}
 
-        {inicioAberto || configAberta ? null : <form
+        {inicioAberto || configAberta || inteligenciaAberta ? null : <form
           className="chat-entrada"
           onSubmit={(e) => {
             e.preventDefault();
@@ -7795,7 +8439,7 @@ export function ChatIa({
                 ref={entradaRef}
                 value={texto}
                 rows={1}
-                placeholder={conversaDe ? `Conversa de ${conversaDe}. Só leitura.` : "Pergunte sobre um processo, cliente, atividade ou período…"}
+                placeholder={conversaDe ? `Conversa de ${conversaDe}. Só leitura.` : areaQualidade ? "Digite o código, título ou assunto do procedimento…" : "Pergunte sobre um processo, cliente, atividade ou período…"}
                 disabled={Boolean(conversaDe)}
                 onChange={(e) => {
                   setTexto(e.target.value);
@@ -7815,6 +8459,10 @@ export function ChatIa({
             </div>
           </div>
         </form>}
+        {bibliotecaImpressao && inteligenciaAberta && podeImprimir &&
+          (!bibliotecaImpressao.modoEditor || permissoes?.editarModelosPdf) && (
+          <ModelosImpressao {...bibliotecaImpressao} visao={visao} aoFechar={() => setBibliotecaImpressao(null)} />
+        )}
         {rotaCheia ? (
           <div className="chat-rota-tela" role="dialog" aria-label="Viagem em tela cheia" onClick={() => setRotaCheia(null)}>
             <div className="chat-rota-tela-painel" onClick={(e) => e.stopPropagation()}>

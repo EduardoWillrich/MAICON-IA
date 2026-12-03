@@ -1,46 +1,10 @@
-const PROVEDORES = ["google"];
-
-const AMBIENTE_POR_PROVEDOR = {
-  openrouter: "OPENROUTER_API_KEY",
-  ollama: "OLLAMA_API_KEY",
-  google: "GOOGLE_API_KEY",
-};
-
 const MENSAGEM_INDISPONIVEL = "A IA não respondeu agora. Tente novamente em instantes.";
 
-function chaveLimpa(valor) {
-  return String(valor ?? "").trim();
-}
-
-function acrescentarChave(fila, vistos, item) {
-  const provedor = String(item?.provedor ?? "").trim().toLowerCase();
-  const chave = chaveLimpa(item?.chave);
-  if (!PROVEDORES.includes(provedor) || !chave) return;
-  const identificador = `${provedor}\0${chave}`;
-  if (vistos.has(identificador)) return;
-  vistos.add(identificador);
-  fila.push({ provedor, chave, extra: String(item?.extra ?? "").trim() });
-}
-
-export function filaDeChaves(chavesPessoais, ambiente = process.env) {
-  const pessoais = Array.isArray(chavesPessoais) ? chavesPessoais : [];
-  const fila = [];
-  const vistos = new Set();
-
-  for (const provedor of PROVEDORES) {
-    for (const item of pessoais) {
-      if (String(item?.provedor ?? "").trim().toLowerCase() === provedor) {
-        acrescentarChave(fila, vistos, item);
-      }
-    }
-    acrescentarChave(fila, vistos, {
-      provedor,
-      chave: ambiente[AMBIENTE_POR_PROVEDOR[provedor]],
-      extra: "",
-    });
-  }
-
-  return fila;
+export function filaDeChaves(_chavesPessoais, ambiente = process.env) {
+  const openai = String(ambiente.OPENAI_API_KEY ?? "").trim();
+  if (openai) return [{ provedor: "openai", chave: openai, extra: "" }];
+  const chave = String(ambiente.OPENROUTER_API_KEY ?? "").trim();
+  return chave ? [{ provedor: "openrouter", chave, extra: "" }] : [];
 }
 
 export function estouroDeTokens(erro) {
@@ -85,15 +49,18 @@ function semCredito(erro) {
   return status === 402 || /insufficient credits|out of credits|créditos?|quota exceeded|billing|payment required/i.test(texto);
 }
 
-function erroIndisponivel(erro) {
+function erroIndisponivel(erro, provedor) {
   const texto = String(erro?.message ?? "");
+  const nome = provedor === "openai" ? "OpenAI" : "OpenRouter";
   if (/per minute|tokens per minute|retry in\s+[0-9]/i.test(texto)) {
-    return new Error("O Google limitou o ritmo desta chave. Espere um minuto e tente de novo.");
+    return new Error(`A API da ${nome} limitou o ritmo desta chave. Espere um minuto e tente de novo.`);
   }
   if (/high demand|try again later|overloaded|unavailable|sobrecarreg/i.test(texto)) {
     return new Error("O modelo está sobrecarregado agora. Tente de novo em alguns segundos.");
   }
-  if (semCredito(erro)) return new Error("A cota do Google acabou. Tente de novo mais tarde.");
+  if (semCredito(erro)) return new Error(provedor === "openai"
+    ? "A cota da OpenAI acabou. Tente de novo mais tarde."
+    : "A cota do OpenRouter acabou. Tente de novo mais tarde.");
   return new Error(MENSAGEM_INDISPONIVEL);
 }
 
@@ -110,7 +77,7 @@ export async function executarFilaComFallback(fila, chamar, aoFalhar = () => {})
       const temReserva = indice < fila.length - 1;
       if (!temReserva || !podeTrocarChave(erro)) {
         if (semCredito(erro) || /high demand|try again later|overloaded|unavailable/i.test(String(erro?.message ?? ""))) {
-          throw erroIndisponivel(erro);
+          throw erroIndisponivel(erro, item.provedor);
         }
         throw erro;
       }

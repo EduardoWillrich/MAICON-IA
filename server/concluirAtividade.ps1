@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "headcargoUia.ps1")
+. (Join-Path $PSScriptRoot "alvoHeadcargo.ps1")
 . (Join-Path $PSScriptRoot "abaAtividades.ps1")
 . (Join-Path $PSScriptRoot "dialogosHeadcargo.ps1")
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
@@ -12,6 +13,7 @@ public class HcDpi {
 "@
 [void][HcDpi]::SetProcessDPIAware()
 $numero = [string]$env:HC_NUMERO
+if ($numero -notmatch '^[A-Za-z]{1,4}\d{2,6}-\d{2}( teste)?$') { Write-Output 'ERRO Número de processo inválido.'; exit 0 }
 $nome = [string]$env:HC_NOME
 $codigo = [string]$env:HC_CODIGO
 $caminhoPedido = [string]$env:HC_CAMINHO
@@ -75,7 +77,7 @@ $feito = switch ($pedidoBotao) {
 $clicar = $env:HC_CLICAR -eq "1"
 $visualizar = $acao -eq "visualizar"
 if ($visualizar -and $clicar) { Write-Output "ERRO A navegação não permite botões de alteração."; exit 0 }
-if (-not $visualizar -and $numero -notmatch "\s+teste$") { Write-Output "ERRO Só $verbo atividade de processo teste."; exit 0 }
+if (-not $visualizar -and $numero -notmatch "\s+teste$" -and $env:HC_AMBIENTE -ne 'homologacao') { Write-Output "ERRO Só $verbo atividade de processo teste."; exit 0 }
 if (-not $nome.Trim()) { Write-Output "ERRO Falta o nome da atividade."; exit 0 }
 
 Add-Type @"
@@ -184,7 +186,7 @@ public class HcClique {
 }
 "@
 
-$processos = @(Get-Process -Name Desktop -ErrorAction SilentlyContinue)
+try { $processos = @(Processos-HeadCargo) } catch { Write-Output ("ERRO " + $_.Exception.Message); exit 0 }
 if (-not $processos.Count) { Write-Output "ERRO O HeadCargo não está aberto neste computador."; exit 0 }
 $ids = @{}
 foreach ($p in $processos) { $ids[[uint32]$p.Id] = $true }
@@ -202,7 +204,7 @@ $script:ids = $ids
   return $true
 }, [IntPtr]::Zero) | Out-Null
 if ($script:janela -eq [IntPtr]::Zero) { Write-Output "ERRO O HeadCargo não está aberto neste computador."; exit 0 }
-if ($visualizar -and $script:janelasHeadCargo -ne 1) { Write-Output "ERRO Há mais de uma janela do HeadCargo. Mantenha somente a janela desejada aberta."; exit 0 }
+if ($script:janelasHeadCargo -ne 1) { Write-Output "ERRO Há mais de uma janela do HeadCargo configurado. Mantenha somente a janela desejada aberta."; exit 0 }
 
 if ($visualizar) {
   . (Join-Path $PSScriptRoot "navegacaoHeadcargo.ps1")

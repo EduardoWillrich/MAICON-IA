@@ -20,11 +20,13 @@ export function paresChave(chaves) {
   return pares;
 }
 
-export function montarXpaths({ tabela, tipo, chaves }) {
+export function montarXpaths({ tabela, tipo, chaves, campoAlterado }) {
   let base = "/Log/Tabela";
   const nomeTabela = xpathSeguro(tabela);
   if (nomeTabela) base += `[@Nome="${nomeTabela}"]`;
   if (Number(tipo) !== 0) base += `[@Tipo="${Number(tipo)}"]`;
+  const campo = xpathSeguro(campoAlterado);
+  if (campo) base += `[Campo[@Nome="${campo}"]]`;
   const pares = paresChave(chaves);
   if (!pares.length) return [base];
   const mesmoCampo = pares.every((p) => p.nome === pares[0].nome);
@@ -137,6 +139,7 @@ export function montarSelect(xpaths) {
     (xpath) => `
 Select
   Usr.Nome as Usuario,
+  Ltb.Transacao as Transacao,
   Ltb.Data_Inicio as Data_Inicio_Transacao,
   Ltb.Data_Termino as Data_Termino_Transacao,
   DateDiff(second, Ltb.Data_Inicio, Ltb.Data_Termino) as Tempo_Transacao,
@@ -152,7 +155,8 @@ From (
     Ltb.IdUsuario,
     Ltb.Data_Inicio,
     Ltb.Data_Termino,
-    Ltb.Dados_Log
+    Ltb.Dados_Log,
+    ROW_NUMBER() OVER (ORDER BY Ltb.Data_Inicio, Ltb.Data_Termino, Ltb.IdUsuario) as Transacao
   From
     sys_Log_Tabela Ltb WITH (INDEX(Idx_sys_Log_Tabela_Data_Inicio))
   Where

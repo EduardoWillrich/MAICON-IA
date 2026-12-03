@@ -123,7 +123,10 @@ export function salvarConversa(id, email, titulo, mensagens) {
     );
     db.prepare(`DELETE FROM mensagens WHERE conversa_id = ?`).run(id);
     lista.forEach((mensagem, ordem) => {
-      gravar.run(id, ordem, JSON.stringify(mensagem));
+      const arquivada = mensagem?.role === "assistant" && mensagem.procedimentos
+        ? { role: "assistant", procedimentos: true, procedimentoArquivado: true, content: "Consulte novamente para verificar a versão atual e as permissões do documento." }
+        : mensagem;
+      gravar.run(id, ordem, JSON.stringify(arquivada));
     });
     db.exec("COMMIT");
   } catch (erro) {
@@ -162,7 +165,7 @@ db.exec(`
     criado TEXT NOT NULL
   );
 `);
-const MODELOS_CONSUMO = new Set(["deepseek", "glm", "google", "openrouter"]);
+const MODELOS_CONSUMO = new Set(["deepseek", "glm", "google", "openrouter", "openai"]);
 
 export function registrarConsumo(email, uso, conversaId = "") {
   const total = Number(uso?.total) || 0;

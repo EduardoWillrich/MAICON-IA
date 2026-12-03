@@ -7,54 +7,39 @@ import {
   podeTrocarChave,
 } from "../server/filaIa.js";
 
-const ambienteCompleto = {
-  GOOGLE_API_KEY: "teste-google",
-};
+test("a chave da OpenAI tem prioridade e não entra na fila do OpenRouter", () => {
+  assert.deepEqual(filaDeChaves([], { OPENAI_API_KEY: "chave-openai", OPENROUTER_API_KEY: "chave-legada" }), [
+    { provedor: "openai", chave: "chave-openai", extra: "" },
+  ]);
+});
 
-test("a fila usa só o Google, mesmo com Ollama e OpenRouter no ambiente", () => {
+test("a fila usa somente a chave OpenRouter do ambiente", () => {
   const fila = filaDeChaves([], {
     OLLAMA_API_KEY: "teste-ollama",
     OPENROUTER_API_KEY: "teste-openrouter",
     GOOGLE_API_KEY: "teste-google",
   });
-  assert.deepEqual(fila.map((item) => item.provedor), ["google"]);
-  assert.deepEqual(fila.map((item) => item.chave), ["teste-google"]);
+  assert.deepEqual(fila.map((item) => item.provedor), ["openrouter"]);
+  assert.deepEqual(fila.map((item) => item.chave), ["teste-openrouter"]);
 });
 
-test("a fila ignora chave pessoal de outro provedor", () => {
+test("a fila ignora chaves pessoais e antigas do OpenRouter", () => {
   const fila = filaDeChaves(
     [
       { provedor: "openrouter", chave: "teste-openrouter" },
       { provedor: "outro", chave: "teste-outro" },
     ],
-    ambienteCompleto,
+    { OPENROUTER_API_KEY: "chave-do-ambiente" },
   );
-  assert.deepEqual(fila.map((item) => item.provedor), ["google"]);
-  assert.deepEqual(fila.map((item) => item.chave), ["teste-google"]);
+  assert.deepEqual(fila.map((item) => item.chave), ["chave-do-ambiente"]);
 });
 
-test("chaves vazias não entram na fila", () => {
+test("Google e chaves pessoais não substituem OpenRouter ausente", () => {
   const fila = filaDeChaves(
-    [{ provedor: "google", chave: "  " }],
-    { ...ambienteCompleto, GOOGLE_API_KEY: "" },
+    [{ provedor: "openrouter", chave: "teste-pessoal" }],
+    { OPENROUTER_API_KEY: "  ", GOOGLE_API_KEY: "teste-google" },
   );
   assert.deepEqual(fila, []);
-});
-
-test("chave pessoal vem antes da chave do ambiente e duplicatas não se repetem", () => {
-  const fila = filaDeChaves(
-    [
-      { provedor: "google", chave: "teste-pessoal" },
-      { provedor: "google", chave: "teste-pessoal" },
-      { provedor: "google", chave: "teste-google" },
-      { provedor: "openrouter", chave: "teste-openrouter" },
-    ],
-    ambienteCompleto,
-  );
-  assert.deepEqual(
-    fila.map((item) => item.chave),
-    ["teste-pessoal", "teste-google"],
-  );
 });
 
 test("401 numa chave do DeepSeek usa a próxima", async () => {
@@ -150,7 +135,7 @@ test("falta de crédito avisa para recarregar a chave", async () => {
         throw erro;
       },
     ),
-    /cota do Google acabou/,
+    /cota do OpenRouter acabou/,
   );
 });
 

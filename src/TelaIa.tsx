@@ -1,21 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChatIa } from "./ChatIa";
 import { capturarLogIa, executarFerramentaIa } from "./ferramentasIa";
 import { eventosDoPdf, OPCOES_PDF_PADRAO, PdfHistorico, type LogPdf, type OpcoesPdf } from "./PdfHistorico";
 import { OpcoesPdfModal } from "./OpcoesPdfModal";
 import { camposDoResultado, usuariosDoResultado } from "./filtrosResultado";
-import { fotoDoToken } from "./fotoGoogle";
-import { gravarUsuario, lerTokenGmail, type UsuarioGoogle } from "./sessao";
+import { gravarUsuario, type UsuarioGoogle } from "./sessao";
 
 type Acesso = {
   admin: boolean;
+  chat: boolean;
+  bloqueado: boolean;
   log: boolean;
   memoria: boolean;
   pendencias: boolean;
   consulta: boolean;
   sql: boolean;
   relatorio: boolean;
+  editarModelosPdf: boolean;
+  verCerebroIa: boolean;
   excel: boolean;
+  acoesInteligencia: string[];
   setor: string;
   modalidade: string;
   cargo: string;
@@ -25,13 +29,18 @@ type Acesso = {
 
 const ACESSO_INICIAL: Acesso = {
   admin: false,
+  chat: false,
+  bloqueado: false,
   log: false,
   memoria: false,
   pendencias: true,
   consulta: false,
   sql: false,
   relatorio: true,
+  editarModelosPdf: false,
+  verCerebroIa: false,
   excel: false,
+  acoesInteligencia: [],
   setor: "geral",
   modalidade: "",
   cargo: "",
@@ -39,82 +48,83 @@ const ACESSO_INICIAL: Acesso = {
   semComissao: false,
 };
 
-function chaveAcesso(email: string) {
-  return `maicon-acesso:${email.trim().toLowerCase()}`;
-}
-
-function lerAcesso(email: string): Acesso | null {
-  try {
-    const dados = JSON.parse(sessionStorage.getItem(chaveAcesso(email)) || "");
-    if (!dados || typeof dados.admin !== "boolean" || typeof dados.setor !== "string") return null;
-    return { ...ACESSO_INICIAL, ...dados };
-  } catch {
-    return null;
-  }
-}
-
 export function TelaIa({ usuario, onSair }: { usuario: UsuarioGoogle; onSair: () => void }) {
-  const acessoSalvo = lerAcesso(usuario.email);
-  const [permissoes, setPermissoes] = useState<Acesso>(acessoSalvo ?? ACESSO_INICIAL);
-  const [acessoConfirmado, setAcessoConfirmado] = useState(Boolean(acessoSalvo));
-  const [visao, setVisao] = useState(() => {
-    if (acessoSalvo?.admin) return "gerencia";
-    return acessoSalvo?.setor || "geral";
-  });
+  const [permissoes, setPermissoes] = useState<Acesso>(ACESSO_INICIAL);
+  const [acessoConfirmado, setAcessoConfirmado] = useState(false);
+  const [erroAcesso, setErroAcesso] = useState("");
+  const [verificando, setVerificando] = useState(true);
+  const tentarAcesso = useRef<() => void>(() => {});
+  const [visao, setVisao] = useState("geral");
   const [removido, setRemovido] = useState(false);
   const [foto, setFoto] = useState(usuario.foto);
 
   useEffect(() => {
-    let ativo = true;
-    let pedidoAtual = 0;
+    const ciclo = new AbortController();
+    let emCurso = false;
+    let timer = 0;
     async function carregar() {
-      const pedido = ++pedidoAtual;
+      if (emCurso || ciclo.signal.aborted) return;
+      emCurso = true;
+      window.clearTimeout(timer);
+      setVerificando(true);
+      let espera = 15000;
       try {
-        const tokenGoogle = lerTokenGmail();
-        let fotoEnvio = usuario.foto;
-        if (tokenGoogle) {
-          const melhor = await fotoDoToken(tokenGoogle);
-          if (melhor) {
-            fotoEnvio = melhor;
-            if (melhor !== foto) {
-              setFoto(melhor);
-              gravarUsuario({ email: usuario.email, nome: usuario.nome, foto: melhor });
-            }
-          }
-        }
-        const fotoSalva = fotoEnvio ? `&foto=${encodeURIComponent(fotoEnvio)}` : "";
-        const headers = new Headers();
-        if (tokenGoogle) headers.set("X-Google-Token", tokenGoogle);
-        const resp = await fetch(`/api/acesso?email=${encodeURIComponent(usuario.email)}&nome=${encodeURIComponent(usuario.nome)}${fotoSalva}`, { headers });
-        if (!ativo || pedido !== pedidoAtual) return;
+        const resp = await fetch("/api/acesso", {
+          cache: "no-store",
+          signal: AbortSignal.any([ciclo.signal, AbortSignal.timeout(25000)]),
+        });
+        if (ciclo.signal.aborted) return;
         if (resp.status === 403) {
           const dados = await resp.json().catch(() => null);
+          if (ciclo.signal.aborted) return;
           if (dados?.removida) {
-            sessionStorage.removeItem(chaveAcesso(usuario.email));
             setRemovido(true);
+          } else {
+            setAcessoConfirmado(false);
+            setErroAcesso("O servidor não confirmou o acesso desta conta.");
           }
           return;
         }
-        if (!resp.ok) return;
+        if (!resp.ok) {
+          if (resp.status === 401) {
+            setAcessoConfirmado(false);
+            setErroAcesso("A sessão não pôde ser confirmada. Tente novamente ou entre com sua conta.");
+            return;
+          }
+          throw new Error("Falha ao verificar o acesso.");
+        }
         const dados = await resp.json();
-        if (!ativo || pedido !== pedidoAtual) return;
+        if (ciclo.signal.aborted) return;
         if (dados?.removida) {
-          sessionStorage.removeItem(chaveAcesso(usuario.email));
           setRemovido(true);
           return;
         }
-        if (dados?.papel !== "admin" && dados?.papel !== "usuario") return;
+        if (
+          String(dados?.email ?? "").trim().toLowerCase() !== usuario.email.trim().toLowerCase() ||
+          (dados?.papel !== "admin" && dados?.papel !== "usuario")
+        ) {
+          setAcessoConfirmado(false);
+          setErroAcesso("A sessão não corresponde à conta selecionada.");
+          return;
+        }
         const admin = dados.papel === "admin";
         const setor = typeof dados.setor === "string" && dados.setor ? dados.setor : "geral";
         const proximas: Acesso = {
           admin,
+          chat: dados.verChat === true,
+          bloqueado: dados.nivelIa === "bloqueado",
           log: Boolean(dados.verLog && dados.fazerLog),
           memoria: Boolean(dados.verMemoria && dados.fazerMemoria),
           pendencias: dados.verPendencias !== false,
           consulta: Boolean(dados.verConsulta),
           sql: Boolean(dados.fazerSql),
           relatorio: dados.fazerRelatorio !== false,
+          editarModelosPdf: dados.editarModelosPdf === true,
+          verCerebroIa: dados.verCerebroIa === true,
           excel: Boolean(dados.fazerExcel),
+          acoesInteligencia: Array.isArray(dados.acoesInteligencia)
+            ? dados.acoesInteligencia.filter((acao: unknown): acao is string => typeof acao === "string")
+            : [],
           setor,
           modalidade: typeof dados.modalidade === "string" ? dados.modalidade : "",
           cargo: typeof dados.cargo === "string" ? dados.cargo : "",
@@ -123,22 +133,42 @@ export function TelaIa({ usuario, onSair }: { usuario: UsuarioGoogle; onSair: ()
         };
         setPermissoes(proximas);
         setAcessoConfirmado(true);
-        sessionStorage.setItem(chaveAcesso(usuario.email), JSON.stringify(proximas));
-        if (admin) setVisao((atual) => (atual === "geral" || atual === "tudo" ? "gerencia" : atual));
+        setErroAcesso("");
+        if (admin) setVisao((atual) => (atual === "geral" || atual === "tudo" ? (setor === "ti" ? "ti" : "gerencia") : atual));
         else setVisao(setor);
         if (typeof dados.foto === "string" && dados.foto && dados.foto !== usuario.foto) {
           setFoto(dados.foto);
           gravarUsuario({ email: usuario.email, nome: usuario.nome, foto: dados.foto });
         }
       } catch {
-        /* falha de rede não tira o papel já confirmado */
+        if (!ciclo.signal.aborted) {
+          espera = 5000;
+          setErroAcesso("A verificação de acesso está temporariamente indisponível. Vamos tentar novamente.");
+        }
+      } finally {
+        emCurso = false;
+        if (!ciclo.signal.aborted) {
+          setVerificando(false);
+          timer = window.setTimeout(carregar, espera);
+        }
       }
     }
+    const aoVoltar = () => {
+      if (document.visibilityState === "visible") void carregar();
+    };
+    tentarAcesso.current = carregar;
     void carregar();
-    const timer = window.setInterval(() => void carregar(), 15000);
+    document.addEventListener("visibilitychange", aoVoltar);
+    window.addEventListener("focus", aoVoltar);
+    window.addEventListener("online", aoVoltar);
+    window.addEventListener("maicon-acesso-atualizado", carregar);
     return () => {
-      ativo = false;
-      window.clearInterval(timer);
+      ciclo.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", aoVoltar);
+      window.removeEventListener("focus", aoVoltar);
+      window.removeEventListener("online", aoVoltar);
+      window.removeEventListener("maicon-acesso-atualizado", carregar);
     };
   }, [usuario.email, usuario.nome]);
   const [log, setLog] = useState<LogPdf | null>(null);
@@ -168,6 +198,20 @@ export function TelaIa({ usuario, onSair }: { usuario: UsuarioGoogle; onSair: ()
       </div>
     );
   }
+  if (!acessoConfirmado) {
+    return <div className="chat-acesso-removido">
+      <p role="status">{verificando ? "Verificando suas permissões…" : erroAcesso}</p>
+      {erroAcesso && <button type="button" disabled={verificando} onClick={() => tentarAcesso.current()}>Tentar novamente</button>}
+      <button type="button" onClick={onSair}>Sair</button>
+    </div>;
+  }
+  if (permissoes.bloqueado) {
+    return <div className="chat-acesso-removido">
+      <strong>Seu acesso à IA está bloqueado.</strong>
+      <p>O administrador pode revisar seu nível de acesso.</p>
+      <button type="button" onClick={onSair}>Sair</button>
+    </div>;
+  }
 
   const visaoAtual = permissoes.admin && (visao === "tudo" || visao === "geral") ? "gerencia" : visao;
 
@@ -189,10 +233,7 @@ export function TelaIa({ usuario, onSair }: { usuario: UsuarioGoogle; onSair: ()
         onAcessoRemovido={() => setRemovido(true)}
         permissoes={permissoes}
         acessoConfirmado={acessoConfirmado}
-        onSair={() => {
-          sessionStorage.removeItem(chaveAcesso(usuario.email));
-          onSair();
-        }}
+        onSair={onSair}
         onAbrir={() => {}}
         onFechar={() => {}}
         onTelaCheia={() => {}}
@@ -217,6 +258,7 @@ export function TelaIa({ usuario, onSair }: { usuario: UsuarioGoogle; onSair: ()
       />
       <OpcoesPdfModal
         aberto={opcoesAbertas}
+        completoInicial={Boolean(log?.campo)}
         usuarios={usuariosDoResultado(log?.eventos ?? [])}
         campos={camposDoResultado(log?.eventos ?? [])}
         onFechar={() => setOpcoesAbertas(false)}

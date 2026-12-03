@@ -14,7 +14,9 @@ export type FiltrosLog = {
   tipo: TipoLog;
   chaves: ChavePrimaria[];
   ancorar?: boolean;
+  periodoEstrito?: boolean;
   processo?: string;
+  campoAlterado?: string;
 };
 
 export type CampoLog = {
@@ -56,6 +58,7 @@ export type CadastroAtual = {
 
 export type EventoLog = {
   id: string;
+  transacao?: string;
   usuario: string;
   dataInicioTransacao: string;
   dataTerminoTransacao: string;

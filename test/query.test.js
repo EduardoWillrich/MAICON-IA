@@ -20,7 +20,17 @@ test("select do log lê pelo índice de data e devolve os campos do ERP", () => 
   assert.match(sql, /Dlg\.value\('\.\.\/@WindowsUser', 'VarChar\(Max\)'\)/);
   assert.match(sql, /Dlg\.query\('<Campos>\{Campo\}<\/Campos>'\)/);
   assert.match(sql, /Usr\.Nome as Usuario/);
+  assert.match(sql, /ROW_NUMBER\(\) OVER .* as Transacao/);
+  assert.match(sql, /Ltb\.Transacao as Transacao/);
   assert.doesNotMatch(sql, /cad_Funcionario/);
+});
+
+test("campo do log restringe a consulta sem substituir a chave do processo", () => {
+  const filtros = { tabela: "mov_Logistica_House", tipo: 3, chaves: [{ nome: "IdLogistica_House", valor: "42" }] };
+  const [xpath] = montarXpaths({ ...filtros, campoAlterado: "IdVendedor" });
+  assert.match(xpath, /\[Campo\[@Nome="IdVendedor"\]\]/);
+  assert.match(xpath, /Campo\[@Nome="IdLogistica_House" and \(@Value="42"\)\]/);
+  assert.throws(() => montarXpaths({ ...filtros, campoAlterado: 'IdVendedor"' }), /Filtro inválido/);
 });
 
 test("linha do log lê a tabela e os campos do select", () => {

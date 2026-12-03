@@ -16,16 +16,16 @@ test("administrador pode pedir o processo teste e os demais não", () => {
   assert.equal(numeroCitado("follow do IM3896-26"), "IM3896-26");
 });
 
-test("não conclui processo que não é teste", async () => {
-  const resultado = await concluirAtividadeNoHeadCargo({ numero: "IM3896-26", nome: "CONFIRMAR EMBARQUE" });
-  assert.equal(resultado.ok, false);
-  assert.match(resultado.texto, /teste/);
-  const restaurar = await concluirAtividadeNoHeadCargo({ numero: "IM3896-26", nome: "ANTECIPAÇÃO DESBLOQUEIO", acao: "restaurar" });
-  assert.equal(restaurar.ok, false);
-  assert.match(restaurar.texto, /restauro/);
-  const cancelar = await concluirAtividadeNoHeadCargo({ numero: "IM3896-26", nome: "CONFIRMAR CHEGADA DO COURIER", botao: "CANCELAR" });
-  assert.equal(cancelar.ok, false);
-  assert.match(cancelar.texto, /cancelo/);
+test("bloqueia mutações fora da homologação, inclusive em um processo teste", async () => {
+  for (const pedido of [
+    { numero: "IM3896-26", nome: "CONFIRMAR EMBARQUE" },
+    { numero: "IM2099-25 teste", nome: "ANTECIPAÇÃO DESBLOQUEIO", acao: "restaurar" },
+    { numero: "IM2099-25 teste", nome: "CONFIRMAR CHEGADA DO COURIER", botao: "CANCELAR" },
+  ]) {
+    const resultado = await concluirAtividadeNoHeadCargo(pedido);
+    assert.equal(resultado.ok, false);
+    assert.match(resultado.texto, /apenas em homologação/);
+  }
 });
 
 test("aviso de campo e pergunta de caminho chegam inteiros", () => {

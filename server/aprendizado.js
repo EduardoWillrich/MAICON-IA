@@ -79,6 +79,10 @@ try {
   /* a coluna já existe nas bases novas */
 }
 
+if (!db.prepare("PRAGMA table_info(favoritos)").all().some((coluna) => coluna.name === "campos_log")) {
+  db.exec("ALTER TABLE favoritos ADD COLUMN campos_log TEXT NOT NULL DEFAULT '{}'");
+}
+
 const cacheAprendizado = new Map();
 const VALIDADE_CACHE = 5 * 60 * 1000;
 
@@ -366,6 +370,22 @@ export function listarFavoritos(email) {
     .map((linha) => ({ processo: String(linha.processo), criado: String(linha.criado) }));
 }
 
+export function camposLogDosFavoritos(email) {
+  return db.prepare("SELECT processo, campos_log FROM favoritos WHERE email = ? AND campos_log <> '{}' ORDER BY criado DESC LIMIT 8")
+    .all(emailDe(email)).map((linha) => ({ processo: linha.processo, campos: JSON.parse(linha.campos_log) }));
+}
+
+export function salvarCamposLog(email, processo, campos, acrescentar = false) {
+  const conta = emailDe(email);
+  const atual = db.prepare("SELECT campos_log FROM favoritos WHERE email = ? AND processo = ?").get(conta, processo);
+  if (!atual && !campos.length) return;
+  if (!atual) salvarFavorito(email, processo);
+  const anteriores = atual ? JSON.parse(atual.campos_log) : {};
+  const registro = Object.fromEntries(campos.map((campo) => [campo, anteriores[campo] ?? agora()]));
+  if (acrescentar) Object.assign(registro, anteriores);
+  db.prepare("UPDATE favoritos SET campos_log = ? WHERE email = ? AND processo = ?").run(JSON.stringify(registro), conta, processo);
+}
+
 export function salvarFavorito(email, processo) {
   const numero = String(processo ?? "").trim().toUpperCase();
   if (!PROCESSO_FAVORITO.test(numero)) throw new Error("Informe o número do processo, como IM5328-26.");
@@ -396,6 +416,33 @@ export function placarAvaliacoes(dias = 30) {
 
 export function listarGlossario() {
   return db.prepare(`SELECT termo, significado FROM glossario ORDER BY termo`).all();
+}
+
+export function inventarioAprendizado(email) {
+  const setores = db.prepare(`
+    SELECT visao, 'receitas' AS tipo, COUNT(*) AS total FROM receitas GROUP BY visao
+    UNION ALL
+    SELECT visao, 'observações' AS tipo, COUNT(*) AS total FROM observacoes GROUP BY visao
+    UNION ALL
+    SELECT visao, 'correções' AS tipo, COUNT(*) AS total FROM correcoes GROUP BY visao
+    ORDER BY visao, tipo`).all();
+  const receitas = db.prepare("SELECT ferramentas, vezes, atualizado FROM receitas WHERE visao = 'ti' ORDER BY atualizado DESC LIMIT 12").all()
+    .map(({ ferramentas, ...registro }) => {
+      let nomes = [];
+      try {
+        const etapas = JSON.parse(ferramentas);
+        if (Array.isArray(etapas)) nomes = etapas.map(etapa => etapa?.nome).filter(nome => typeof nome === "string" && /^[a-z0-9_]{1,60}$/.test(nome));
+      } catch { /* a receita legada continua visível sem as etapas */ }
+      return { ...registro, ferramentas: nomes };
+    });
+  return {
+    setores,
+    glossario: listarGlossario(),
+    preferencias: listarPreferencias(email),
+    correcoes: correcoesRecentes(email),
+    observacoes: db.prepare("SELECT licao, atualizado FROM observacoes WHERE visao = 'ti' ORDER BY atualizado DESC LIMIT 12").all(),
+    receitas,
+  };
 }
 
 export function salvarGlossario(termo, significado) {

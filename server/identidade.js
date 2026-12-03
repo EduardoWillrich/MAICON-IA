@@ -18,6 +18,8 @@ db.exec('CREATE TABLE IF NOT EXISTS sessoes_emissao(credential_ref TEXT PRIMARY 
 if (!db.prepare('PRAGMA table_info(sessoes_emissao)').all().some(c => c.name === 'sid')) db.exec('ALTER TABLE sessoes_emissao ADD COLUMN sid TEXT');
 for (const row of db.prepare('SELECT credential_ref FROM sessoes_emissao WHERE sid IS NULL').all()) db.prepare('UPDATE sessoes_emissao SET sid=? WHERE credential_ref=?').run(randomBytes(16).toString('base64url'),row.credential_ref);
 const pendentes = new Map();
+const sessaoInvalida = (mensagem = "Entre de novo com o Google.") =>
+  Object.assign(new Error(mensagem), { code: "session_invalid" });
 function emitirSessao(email, nome, google) {
   const reference = createHash('sha256').update(google).digest('hex');
   db.prepare('INSERT OR IGNORE INTO sessoes_emissao(credential_ref,issued_at,sid) VALUES(?,?,?)').run(reference, Date.now(),randomBytes(16).toString('base64url'));
@@ -82,8 +84,11 @@ async function validarGoogle(acesso) {
     corpo.verified_email === true ||
     String(corpo.email_verified) === "true" ||
     String(corpo.verified_email) === "true";
+  if ([info.status, perfil.status].some(status => status >= 500 || status === 429)) {
+    throw new Error("A autenticação Google está temporariamente indisponível.");
+  }
   if (!info.ok || !perfil.ok || !email.includes("@") || !verificado || aud !== cliente) {
-    throw new Error("A sessão do Google expirou. Entre de novo.");
+    throw sessaoInvalida("A sessão do Google expirou. Entre de novo.");
   }
   const nome = String(dados.name ?? "").trim() || email;
   const foto = (await fotoDoGoogle(acesso)) || String(dados.picture ?? "").trim();
@@ -167,11 +172,11 @@ export async function completarFotos(emails) {
 async function resolverContaDoToken(token) {
   const acesso = String(token ?? "").trim();
   if (!acesso || acesso.length > 4096) {
-    throw new Error("Entre de novo com o Google.");
+    throw sessaoInvalida();
   }
   if (acesso.startsWith("maicon.v2.")) {
     const assinada = lerSessaoAssinada(acesso);
-    if (!assinada) throw new Error("Entre de novo com o Google.");
+    if (!assinada) throw sessaoInvalida();
     const salva = db.prepare("SELECT google FROM sessoes WHERE email = ?").get(assinada.email);
     return {
       email: assinada.email,
@@ -182,7 +187,7 @@ async function resolverContaDoToken(token) {
   }
   if (acesso.startsWith("maicon.")) {
     const salva = lerSessao(acesso);
-    if (!salva?.email) throw new Error("Entre de novo com o Google.");
+    if (!salva?.email) throw sessaoInvalida();
     return {
       email: String(salva.email),
       nome: String(salva.nome || salva.email),
@@ -199,9 +204,14 @@ async function resolverContaDoToken(token) {
   return promessa;
 }
 
-export async function contaDoToken(token) {
+export async function contaDoToken(token, emailEsperado = "") {
   if (appSessions.isRevoked(token)) throw Object.assign(new Error('Sessão encerrada pela central. Entre de novo com o Google.'), { code: 'session_revoked' });
   const conta = await resolverContaDoToken(token);
+  if (emailEsperado && conta.email.trim().toLowerCase() !== emailEsperado.trim().toLowerCase()) {
+    throw Object.assign(new Error("A sessão pertence a outra conta. Entre novamente com a conta escolhida."), {
+      code: "session_account_mismatch",
+    });
+  }
   const signed = String(token || '').startsWith('maicon.v2.') ? lerSessaoAssinada(token) : null;
   const expiresAt = signed?.exp || Date.now() + (String(token || '').startsWith('maicon.') ? 30 * 86400000 : 3600000);
   if (!appSessions.touch(token, { email: conta.email, name: conta.nome, expiresAt })) throw Object.assign(new Error('Sessão encerrada. Entre de novo com o Google.'), { code: 'session_ended' });

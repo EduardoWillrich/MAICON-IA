@@ -39,7 +39,8 @@ export function normalizarEventos(brutos: unknown): EventoLog[] {
       ? e.campos.map(campoLog).filter((c): c is CampoLog => c !== null).slice(0, MAX_CAMPOS)
       : [];
     return {
-      id: textoSeguro(e.id, 40) || String(indice + 1),
+      id: textoSeguro(e.id, 80) || String(indice + 1),
+      transacao: textoSeguro(e.transacao, 80) || undefined,
       usuario: textoSeguro(e.usuario, 80),
       dataInicioTransacao: textoSeguro(e.dataInicioTransacao, 40),
       dataTerminoTransacao: textoSeguro(e.dataTerminoTransacao, 40),

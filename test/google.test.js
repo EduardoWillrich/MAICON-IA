@@ -1,6 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { modeloGoogle, pedidoGoogle, partesGoogle, urlGoogle } from "../server/google.js";
+import { modeloGoogle, pedidoGoogle, partesGoogle, urlGoogle, lerStreamGoogle } from "../server/google.js";
+
+test('assinatura de ferramenta do Gemini sobrevive ao ciclo de resposta e novo pedido',()=>{
+ const resposta=partesGoogle({content:{parts:[{functionCall:{id:'c1',name:'andamento_atividade',args:{numero:'IM2099-25 teste'}},thoughtSignature:'assinatura-opaca-de-teste'}]}});
+ assert.equal(resposta.tools[0].extra_content.google.thought_signature,'assinatura-opaca-de-teste');
+ const p=pedidoGoogle({messages:[{role:'user',content:'Consulte'},{role:'assistant',content:'',tool_calls:JSON.parse(JSON.stringify(resposta.tools))},{role:'tool',tool_call_id:'c1',name:'andamento_atividade',content:'{}'}]});
+ assert.equal(p.contents[1].parts[0].thoughtSignature,'assinatura-opaca-de-teste');assert.equal(p.contents[1].parts[0].functionCall.name,'andamento_atividade');
+ const compat=pedidoGoogle({messages:[{role:'assistant',tool_calls:[{id:'c2',function:{name:'resumo_processo',arguments:'{}'},extra_content:{google:{thought_signature:'compat-teste'}}}]}]});
+ assert.equal(compat.contents.find(c=>c.role==='model').parts[0].thoughtSignature,'compat-teste');
+});
+
+test('assinatura recebida em streaming permanece no próximo pedido',async()=>{
+ const texto='data: '+JSON.stringify({candidates:[{content:{parts:[{functionCall:{name:'andamento_atividade',args:{}},thoughtSignature:'stream-opaco'}]}}]})+'\n\n';
+ const bytes=new TextEncoder().encode(texto);const stream=new ReadableStream({start(c){c.enqueue(bytes.slice(0,47));c.enqueue(bytes.slice(47));c.close();}});
+ const r=await lerStreamGoogle(stream,()=>{});assert.equal(r.tool_calls[0].thoughtSignature,'stream-opaco');
+ const p=pedidoGoogle({messages:[{role:'assistant',...r}]});assert.equal(p.contents.find(c=>c.role==='model').parts[0].thoughtSignature,'stream-opaco');
+});
 
 test("o chat usa só o Gemini 3.5 Flash-Lite", () => {
   assert.equal(modeloGoogle(), "gemini-3.5-flash-lite");

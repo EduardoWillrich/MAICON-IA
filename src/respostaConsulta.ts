@@ -1,3 +1,5 @@
+import { formatarDatasNoTexto } from "./datas.ts";
+
 export const LOTE_RESULTADOS = 10;
 export type LinhaConsulta = Record<string, unknown>;
 export type ItemTabelaLegada = { hora: string; titulo: string; linhas: string[]; tag: string; tipo: string };
@@ -51,10 +53,59 @@ export function valorDaCelula(valor: unknown, coluna: string, numerica: boolean)
   return String(valor);
 }
 
+function celulasMarkdown(linha: string): string[] {
+  const texto = linha.trim();
+  if (!/(?<!\\)\|/.test(texto)) return [];
+  return texto.replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/);
+}
+
+function valorComparavel(valor: unknown): string {
+  const exibido = valor instanceof Date ? valor.toISOString() : String(valor ?? "");
+  const texto = formatarDatasNoTexto(exibido).trim()
+    .replace(/^(?:\*\*|__|`)(.+?)(?:\*\*|__|`)$/s, "$1")
+    .replace(/\\\|/g, "|").replace(/\s+/g, " ").toLowerCase();
+  return /^[—–-]$/.test(texto) ? "" : texto;
+}
+
+const chaveDaColuna = (rotulo: string) => chave(rotulo.replace(/_/g, " ")
+  .replace(/\b(?:de|da|do|das|dos)\b/gi, ""));
+
+function repeteTabela(cabecalho: string[], corpo: string[][], campos: string[], linhas: LinhaConsulta[]): boolean {
+  if (!cabecalho.length || !corpo.length || corpo.length > linhas.length) return false;
+  const colunas = cabecalho.map(rotulo => {
+    const nome = chaveDaColuna(rotulo);
+    const encontradas = campos.filter(campo => [campo, tituloDaColuna(campo)].some(r => chaveDaColuna(r) === nome));
+    return encontradas.length === 1 ? encontradas[0] : undefined;
+  });
+  if (colunas.some(c => c === undefined) || new Set(colunas).size !== colunas.length) return false;
+  const usadas = colunas as string[];
+  const numericas = usadas.map(campo => colunaNumerica(campo, linhas));
+  const indices = new Map<string, number[]>();
+  const valores = linhas.map((linha, i) => {
+    const celulas = usadas.map((campo, j) => new Set([
+      valorComparavel(linha[campo]), valorComparavel(valorDaCelula(linha[campo], campo, numericas[j])),
+    ]));
+    for (const primeira of celulas[0]) {
+      const indicesDaCelula = indices.get(primeira) ?? [];
+      indicesDaCelula.push(i);
+      indices.set(primeira, indicesDaCelula);
+    }
+    return celulas;
+  });
+  const vistos = new Set<number>();
+  return corpo.every(linha => {
+    if (linha.length !== usadas.length) return false;
+    const celulas = linha.map(valorComparavel);
+    const indice = indices.get(celulas[0])?.find(i => !vistos.has(i) && celulas.every((v, j) => valores[i][j].has(v)));
+    if (indice === undefined) return false;
+    vistos.add(indice);
+    return true;
+  });
+}
+
 // Suppress only duplicated rows; narrative, warnings and unrelated tables stay.
 export function semDadosRepetidos(texto: string, linhas: LinhaConsulta[]): string {
   const campos = colunasDaResposta(linhas);
-  const conhecidas = new Set(campos.flatMap(c => [chave(c), chave(tituloDaColuna(c))]));
   const rotulos = campos.map(c => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const campoNoInicio = rotulos.length ? new RegExp(`^\\s*(?:[-*]\\s+)?(${rotulos.join("|")}):\\s*(.*)`, "i") : null;
   const rotuloRepetido = rotulos.length ? new RegExp(`(?:${rotulos.join("|")}):`, "gi") : null;
@@ -82,17 +133,20 @@ export function semDadosRepetidos(texto: string, linhas: LinhaConsulta[]): strin
         const grupo = [item,...ls.slice(i+1,fim+1)].join("\n").toLowerCase();
         if (correspondencias.some(r => campos.length === 1 || campos.slice(1).some(c => r[c] != null && String(r[c]).trim() && grupo.includes(String(r[c]).trim().toLowerCase())))) { i = fim; continue; }
       }
-      if (l.trim().startsWith("|") && /^\s*\|?[\s:|-]+\|\s*$/.test(ls[i+1] || "")) {
-        const cabecalho = l.split("|").slice(1,-1).map(chave);
-        const primeiraLinha = (ls[i+2] || "").split("|").slice(1,-1).map(c => c.trim());
-        const mesmaLinha = primeiraLinha.length === cabecalho.length && linhas.some(r => cabecalho.every((c,j) => {
-          const campo = campos.find(k => chave(k) === c || chave(tituloDaColuna(k)) === c);
-          const v = campo ? r[campo] : undefined;
-          return String(v ?? "").trim() === primeiraLinha[j] || valorDaCelula(v,campo || "",typeof v === "number") === primeiraLinha[j];
-        }));
-        if (cabecalho.length && cabecalho.every(c => conhecidas.has(c)) && mesmaLinha) {
-          i += 1;
-          while (i+1 < ls.length && ls[i+1].trim().startsWith("|")) i++;
+      const separador = celulasMarkdown(ls[i+1] || "");
+      if (separador.length && separador.every(c => /^\s*:?-+:?\s*$/.test(c))) {
+        const cabecalho = celulasMarkdown(l);
+        if (cabecalho.length === separador.length) {
+          const corpo: string[][] = [];
+          let fim = i + 1;
+          while (fim + 1 < ls.length) {
+            const linha = celulasMarkdown(ls[fim + 1]);
+            if (!linha.length) break;
+            corpo.push(linha);
+            fim++;
+          }
+          if (!repeteTabela(cabecalho, corpo, campos, linhas)) saida.push(...ls.slice(i, fim + 1));
+          i = fim;
           continue;
         }
       }

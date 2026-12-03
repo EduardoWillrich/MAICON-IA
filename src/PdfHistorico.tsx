@@ -61,6 +61,8 @@ export type LogPdf = {
   eventos: EventoLog[];
   titulo: string;
   periodo: string;
+  campo?: string;
+  limitado?: boolean;
 };
 
 export type OpcoesPdf = {
@@ -101,8 +103,7 @@ function montarBlocos(eventos: EventoLog[], opcoes: OpcoesPdf): Bloco[] {
       (a) => (opcoes.completo || !tecnico(a)) && (!opcoes.campos || opcoes.campos.includes(a.nome)),
     );
     if (!acoes.length && (e.tipo === 3 || opcoes.campos)) continue;
-    const { dia, hora } = partes(dataEvento(e));
-    const chave = `${dia} ${hora}|${e.usuario}|${e.tipo}`;
+    const chave = e.transacao ? JSON.stringify([e.transacao, e.numeroProcesso, e.tabela, e.tipo]) : e.id;
     const anterior = blocos[blocos.length - 1];
     if (anterior?.chave === chave) {
       for (const a of acoes) {

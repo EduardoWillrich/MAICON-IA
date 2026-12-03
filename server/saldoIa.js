@@ -62,13 +62,16 @@ export async function saldoIa() {
   const desde = inicioDoDiaPacifico();
   const google = usoIaDesde("google", desde);
   const local = usoIaDesde("openrouter", desde);
+  const openai = usoIaDesde("openai", desde);
+  const openaiAtiva = Boolean(String(process.env.OPENAI_API_KEY || "").trim());
   let remoto = { ativo: false };
   try {
-    remoto = await saldoOpenRouter();
+    if (!openaiAtiva) remoto = await saldoOpenRouter();
   } catch {
     remoto = { ativo: Boolean(String(process.env.OPENROUTER_API_KEY || "").trim()), erro: true };
   }
   return {
+    openai: { ativo: openaiAtiva, pedidos: openai.pedidos, tokens: openai.tokens },
     google: {
       pedidos: google.pedidos,
       limite,

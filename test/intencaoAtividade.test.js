@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
-import { botaoDaPergunta, consultaDeAtividade } from "../server/intencaoAtividade.js";
+import { botaoDaPergunta, consultaDeAtividade, pedidoOrientacaoAtividades } from "../server/intencaoAtividade.js";
 import { executarFuncao } from "../server/funcoes.js";
 import { camposPedidos, camposValidos } from "../server/comandosBot.js";
 import { classificarResultado } from "../server/operacoesBot.js";
@@ -19,6 +19,15 @@ const leituras = [
 test("perguntar sobre conclusão e estado nunca é ordem para clicar", () => {
   for (const t of leituras) { assert.equal(botaoDaPergunta(t), "", t); assert.equal(consultaDeAtividade(t), true, t); }
 });
+test("orientação sobre essas atividades mantém o recorte da conversa", () => {
+  assert.deepEqual(pedidoOrientacaoAtividades("o que precisa ser feito pra concluir essas atividades?", "Quais são minhas atividades atrasadas no IM6656-26?"),
+    { numero: "IM6656-26", escopo: "atrasadas" });
+  assert.deepEqual(pedidoOrientacaoAtividades("Como concluir minhas atividades?", "Qual o cliente do IM6656-26?"),
+    { numero: "", escopo: "abertas" });
+  assert.equal(pedidoOrientacaoAtividades("Conclua essas atividades."), null);
+  assert.equal(pedidoOrientacaoAtividades("Quais atividades estão pendentes?"), null);
+  assert.equal(pedidoOrientacaoAtividades("O que falta para concluir as atividades do documental IM?"), null);
+});
 test("uma ordem explícita continua funcionando, inclusive depois de consultar", () => {
   for (const [t, esperado] of [
     ["Conclua a atividade 0024 do processo IM2099-25 teste.", "CONCLUIR"],
@@ -34,7 +43,8 @@ test("as duas mensagens do print geram receitas somente de consulta", async () =
   fonte = fonte.replace('"./datas"', JSON.stringify(new URL("../src/datas.ts", import.meta.url).href))
     .replace('"../server/intencaoAtividade.js"', JSON.stringify(new URL("../server/intencaoAtividade.js", import.meta.url).href))
     .replace('"../server/projetoPedido.js"', JSON.stringify(new URL("../server/projetoPedido.js", import.meta.url).href))
-    .replace('"../server/pedidoFicha.js"', JSON.stringify(new URL("../server/pedidoFicha.js", import.meta.url).href));
+    .replace('"../server/pedidoFicha.js"', JSON.stringify(new URL("../server/pedidoFicha.js", import.meta.url).href))
+    .replace('"../server/pedidoMeuDia.js"', JSON.stringify(new URL("../server/pedidoMeuDia.js", import.meta.url).href));
   const compilado = ts.transpileModule(fonte, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
   const { receitaSalva } = await import(`data:text/javascript;base64,${Buffer.from(compilado).toString("base64")}`);
   assert.equal(receitaSalva("Monte a ficha do cliente. Se eu não disse o nome, pergunte qual. Diga se ele é ouro, prata ou bronze e se paga em dia."),null);

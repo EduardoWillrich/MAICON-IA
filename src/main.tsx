@@ -14,10 +14,20 @@ import "./estilos/ia.css";
 import "./estilos/login.css";
 import "./estilos/respostas.css";
 
+if (/^\/headcargo(?:\/|$)/i.test(window.location.pathname)) {
+  const processo = new URLSearchParams(window.location.search).get("processo");
+  const destino = processo ? `/inteligencia?ferramenta=mapa&processo=${encodeURIComponent(processo)}` : "/";
+  window.history.replaceState(null, "", destino);
+}
 instalarTokenNaApi();
 
-const temaSalvo = localStorage.getItem("maicon-tema");
-const temaClaro = temaSalvo ? temaSalvo === "claro" : window.matchMedia("(prefers-color-scheme: light)").matches;
+let temaSalvo: string | null = null;
+try {
+  temaSalvo = localStorage.getItem("maicon-tema");
+} catch {
+  // A preferência do navegador continua disponível se o armazenamento estiver bloqueado.
+}
+const temaClaro = temaSalvo === "claro" || (temaSalvo !== "escuro" && window.matchMedia("(prefers-color-scheme: light)").matches);
 document.documentElement.classList.add(temaClaro ? "tema-claro" : "tema-escuro");
 
 function Raiz() {
@@ -39,9 +49,30 @@ function Raiz() {
 
   useEffect(() => {
     const ended = () => { setUsuario(null); setPronto(true); };
+    let verificando = false;
+    const ciclo = new AbortController();
+    const verificarSessao = async () => {
+      if (!usuario || verificando || document.visibilityState !== "visible") return;
+      verificando = true;
+      try {
+        await fetch("/api/sessao", { cache: "no-store", signal: AbortSignal.any([ciclo.signal, AbortSignal.timeout(12000)]) });
+      } catch {
+        // A sessão volta a ser verificada assim que houver conexão.
+      } finally {
+        verificando = false;
+      }
+    };
     window.addEventListener('maicon-session-ended', ended);
-    const timer = setInterval(() => { if (usuario && document.visibilityState === 'visible') void fetch('/api/sessao').catch(() => undefined); }, 30000);
-    return () => { window.removeEventListener('maicon-session-ended', ended); clearInterval(timer); };
+    window.addEventListener("online", verificarSessao);
+    document.addEventListener("visibilitychange", verificarSessao);
+    const timer = setInterval(verificarSessao, 30000);
+    return () => {
+      ciclo.abort();
+      window.removeEventListener('maicon-session-ended', ended);
+      window.removeEventListener("online", verificarSessao);
+      document.removeEventListener("visibilitychange", verificarSessao);
+      clearInterval(timer);
+    };
   }, [usuario]);
 
   if (!usuario && !pronto) {
@@ -54,11 +85,12 @@ function Raiz() {
   if (!usuario) return <Login onEntrar={setUsuario} />;
   return (
     <TelaIa
+      key={usuario.email.trim().toLowerCase()}
       usuario={usuario}
       onSair={() => {
         const sessao = lerSessao();
         if (sessao) {
-          void fetch("/api/sessao", { method: "DELETE", headers: { Authorization: `Bearer ${sessao}` } });
+          void fetch("/api/sessao", { method: "DELETE", headers: { Authorization: `Bearer ${sessao}` } }).catch(() => undefined);
         }
         marcarSaida();
         limparUsuario();

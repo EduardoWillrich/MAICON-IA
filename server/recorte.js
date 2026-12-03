@@ -16,6 +16,9 @@ export function recorteDaVisao(visao, perfil) {
   if (setor === "financeiro") {
     return { visao: "financeiro", semOperacional: false, semComercial: false, semComissao: false, financeiro: true };
   }
+  if (setor === "qualidade") {
+    return { visao: "qualidade", semOperacional: true, semComercial: true, semComissao: true };
+  }
   if (setor === "gerencia") {
     return { visao: "gerencia", semOperacional: false, semComercial: false, semComissao: false, financeiro: true };
   }
@@ -24,6 +27,9 @@ export function recorteDaVisao(visao, perfil) {
   }
   if (setor === "atividades") {
     return { visao: "atividades", semOperacional: false, semComercial: true, semComissao: true };
+  }
+  if (setor === "pricing") {
+    return { visao: setor, semOperacional: true, semComercial: false, semComissao: true };
   }
   if (setor === "inside" || setor === "comercial") {
     return { visao: setor, semOperacional: true, semComercial: false, semComissao: semComissaoPapel };
