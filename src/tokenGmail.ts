@@ -1,7 +1,11 @@
-import { contextoDaSessao, sessaoAindaAtual, gravarTokenGmail, lerTokenGmail, lerUsuario, tokenGmailExpira, type UsuarioGoogle } from "./sessao";
+import { contextoDaSessao, sessaoAindaAtual, gravarTokenGmail, lerTokenGmailValido, lerUsuario, type UsuarioGoogle } from "./sessao";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
-const ESCOPO = "openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send";
+const ESCOPO_LEITURA = "openid email profile https://www.googleapis.com/auth/gmail.readonly";
+const ESCOPO_MODIFICAR = "https://www.googleapis.com/auth/gmail.modify";
+const ESCOPO_CONFIGURACAO = "https://www.googleapis.com/auth/gmail.settings.basic";
+const ESCOPO = `${ESCOPO_LEITURA} https://www.googleapis.com/auth/gmail.send`;
+const escopoArquivo = (configuracao: boolean) => `openid email profile ${ESCOPO_MODIFICAR}${configuracao ? ` ${ESCOPO_CONFIGURACAO}` : ""}`;
 
 type TokenClient = {
   requestAccessToken: (opcoes?: { prompt?: string }) => void;
@@ -16,23 +20,20 @@ type TokenResp = {
   error?: string;
 };
 
-function googleOAuth():
-  | { initTokenClient: (cfg: {
-      client_id: string;
-      scope: string;
-      include_granted_scopes?: boolean;
-      callback: (resp: TokenResp) => void;
-      error_callback?: (erro: ErroGoogle) => void;
-    }) => TokenClient }
-  | undefined {
+type OAuthGoogle = {
+  initTokenClient: (cfg: {
+    client_id: string; scope: string; include_granted_scopes?: boolean; login_hint?: string;
+    callback: (resp: TokenResp) => void; error_callback?: (erro: ErroGoogle) => void;
+  }) => TokenClient;
+  initCodeClient?: (cfg: {
+    client_id: string; scope: string; login_hint?: string; select_account?: boolean; ux_mode: "popup";
+    callback: (resp: { code?: string }) => void; error_callback: () => void;
+  }) => { requestCode: () => void };
+};
+
+function googleOAuth(): OAuthGoogle | undefined {
   return (window as unknown as {
-    google?: { accounts?: { oauth2?: { initTokenClient: (cfg: {
-      client_id: string;
-      scope: string;
-      include_granted_scopes?: boolean;
-      callback: (resp: TokenResp) => void;
-      error_callback?: (erro: ErroGoogle) => void;
-    }) => TokenClient } } };
+    google?: { accounts?: { oauth2?: OAuthGoogle } };
   }).google?.accounts?.oauth2;
 }
 
@@ -82,11 +83,11 @@ export function prepararLoginGoogle() {
   });
 }
 
-export function pedirTokenGmail(prompt?: "consent" | "none" | "select_account"): Promise<TokenResp> {
+export function pedirTokenGmail(prompt?: "" | "consent" | "none" | "select_account", conta?: { email: string; somenteLeitura?: boolean; modificar?: boolean; configuracao?: boolean }): Promise<TokenResp> {
   const oauth = googleOAuth();
   if (!oauth || !CLIENT_ID) return Promise.reject(new Error("O login do Google ainda não está disponível."));
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => resolve({ error: "timeout" }), 120000);
+    const timer = window.setTimeout(() => resolve({ error: "timeout" }), prompt === "none" ? 8000 : 120000);
     const concluir = (resp: TokenResp) => {
       window.clearTimeout(timer);
       resolve(resp);
@@ -94,12 +95,13 @@ export function pedirTokenGmail(prompt?: "consent" | "none" | "select_account"):
     try {
       const cliente = oauth.initTokenClient({
         client_id: CLIENT_ID,
-        scope: ESCOPO,
+        scope: conta?.modificar ? escopoArquivo(Boolean(conta.configuracao)) : conta?.somenteLeitura ? ESCOPO_LEITURA : ESCOPO,
         include_granted_scopes: true,
+        ...(conta ? { login_hint: conta.email } : {}),
         callback: concluir,
         error_callback: (erro) => concluir({ error: erro.type || erro.message || "popup_closed" }),
       });
-      cliente.requestAccessToken(prompt ? { prompt } : undefined);
+      cliente.requestAccessToken(prompt === undefined ? undefined : { prompt });
     } catch (erro) {
       window.clearTimeout(timer);
       reject(erro instanceof Error ? erro : new Error("Falha ao falar com o Google."));
@@ -107,53 +109,90 @@ export function pedirTokenGmail(prompt?: "consent" | "none" | "select_account"):
   });
 }
 
-let renovacao: { contexto: ReturnType<typeof contextoDaSessao>; promessa: Promise<string> } | null = null;
-let avisoRenovacao = 0;
-
-function agendarRenovacao(expiraEm: number) {
-  window.clearTimeout(avisoRenovacao);
-  const contexto = contextoDaSessao();
-  const espera = Math.max(60_000, expiraEm - Date.now() - 5 * 60_000);
-  avisoRenovacao = window.setTimeout(() => {
-    if (sessaoAindaAtual(contexto)) void renovarTokenGmail(true).catch(() => undefined);
-  }, espera);
-}
-
-async function renovarEmSilencio() {
-  const contexto = contextoDaSessao();
-  if (!contexto.email) return "";
-  await prepararLoginGoogle();
-  const resp = await pedirTokenGmail("none");
-  if (!sessaoAindaAtual(contexto)) return "";
-  if (!resp.access_token || !await tokenDaConta(resp.access_token,contexto)) {
-    return sessaoAindaAtual(contexto) && tokenGmailExpira() > Date.now() ? lerTokenGmail() : "";
-  }
+async function gravarAcessoLeitura(resp: TokenResp, contexto: ReturnType<typeof contextoDaSessao>) {
+  if (!sessaoAindaAtual(contexto) || !resp.access_token || (resp.scope && !/gmail\.(?:readonly|modify)(?:\s|$)/.test(resp.scope)) || !await tokenDaConta(resp.access_token, contexto)) return "";
   const segundos = Number(resp.expires_in) || 3600;
   const expiraEm = Date.now() + segundos * 1000;
   gravarTokenGmail(resp.access_token, expiraEm);
-  agendarRenovacao(expiraEm);
   return resp.access_token;
 }
 
-export function renovarTokenGmail(forcar = false): Promise<string> {
-  const atual = lerTokenGmail();
-  const expira = tokenGmailExpira();
-  const folga = expira - Date.now();
-  if (atual && !forcar && (expira <= 0 || folga > 2 * 60_000)) {
-    if (expira > 0 && folga < 15 * 60_000) void renovarEmSilencio().catch(() => atual);
-    else if (expira > 0) agendarRenovacao(expira);
-    return Promise.resolve(atual);
+export async function autorizarLeituraGmail(duravel: boolean): Promise<string> {
+  const contexto = contextoDaSessao();
+  if (!contexto.email) throw new Error("Não encontrei a conta conectada ao Maicon.");
+  if (!googleOAuth()) await prepararLoginGoogle();
+  if (duravel) {
+    await guardarCodigoGmail(contexto, ESCOPO_LEITURA, "/api/gmail/leitura/autorizacao");
+    return "";
   }
-  if (!renovacao || !sessaoAindaAtual(renovacao.contexto)) {
-    const promessa = renovarEmSilencio().finally(() => {
-      if (renovacao?.promessa === promessa) renovacao = null;
-    });
-    renovacao = { contexto: contextoDaSessao(), promessa };
-  }
-  return renovacao.promessa.then((token) => {
-    if (token) return token;
-    throw new Error("GMAIL_SEM_ACESSO");
+  const resp = await pedirTokenGmail("", { email: contexto.email, somenteLeitura: true });
+  const token = await gravarAcessoLeitura(resp, contexto);
+  if (!token) throw new Error("O Google não confirmou a leitura do Gmail para a conta conectada.");
+  return token;
+}
+
+async function pedirCodigoGmail(email: string, scope: string): Promise<string> {
+  const oauth = googleOAuth();
+  if (!oauth?.initCodeClient || !CLIENT_ID) throw new Error("A autorização do Google ainda não está disponível.");
+  return new Promise((resolve, reject) => {
+    const concluir = (codigo?: string) => {
+      window.clearTimeout(timer);
+      if (codigo) resolve(codigo);
+      else reject(new Error("A autorização do Gmail foi interrompida."));
+    };
+    const timer = window.setTimeout(() => concluir(), 120000);
+    try {
+      oauth.initCodeClient!({
+        client_id: CLIENT_ID, scope, ...(email ? { login_hint: email } : { select_account: true }), ux_mode: "popup",
+        callback: ({ code }) => concluir(code), error_callback: () => concluir(),
+      }).requestCode();
+    } catch (erro) {
+      window.clearTimeout(timer);
+      reject(erro);
+    }
   });
+}
+
+export async function entrarGoogleComRenovacao() {
+  const codigo = await pedirCodigoGmail("", ESCOPO);
+  const resposta = await fetch("/api/login/google", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "XmlHttpRequest" },
+    body: JSON.stringify({ codigo }), signal: AbortSignal.timeout(30000),
+  });
+  const dados = await resposta.json().catch(() => ({}));
+  if (!resposta.ok || !dados.usuario?.email || !dados.token) throw new Error(dados.erro || "O Google não confirmou a conta.");
+  return dados as { usuario: UsuarioGoogle; token: string; expiraEm: number };
+}
+
+async function guardarCodigoGmail(contexto: ReturnType<typeof contextoDaSessao>, scope: string, rota: string, configuracao = false) {
+  if (!sessaoAindaAtual(contexto)) throw new Error("A conta ativa mudou durante a autorização do Gmail.");
+  const codigo = await pedirCodigoGmail(contexto.email, scope);
+  if (!sessaoAindaAtual(contexto)) throw new Error("A conta ativa mudou durante a autorização do Gmail.");
+  const resposta = await fetch(rota, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "XmlHttpRequest" },
+    body: JSON.stringify({ codigo, configuracao }),
+  });
+  const dados = await resposta.json().catch(() => ({}));
+  if (!resposta.ok) throw new Error(dados.erro || "Não consegui guardar a autorização do Gmail.");
+  if (!sessaoAindaAtual(contexto)) throw new Error("A conta ativa mudou durante a autorização do Gmail.");
+}
+
+export async function autorizarArquivoGmail(duravel: boolean, configuracao = false): Promise<string> {
+  const contexto = contextoDaSessao();
+  if (!contexto.email) throw new Error("Não encontrei a conta conectada ao Maicon.");
+  if (duravel) {
+    await guardarCodigoGmail(contexto, escopoArquivo(configuracao), "/api/pessoal/gmail/arquivo/autorizacao", configuracao);
+    return "";
+  }
+  const resp = await pedirTokenGmail("", { email: contexto.email, modificar: true, configuracao });
+  const token = temEscopoArquivo(resp, configuracao) ? await gravarAcessoLeitura(resp, contexto) : "";
+  if (!token) throw new Error("O Google não confirmou a permissão para esta ação na conta conectada.");
+  return token;
+}
+
+function temEscopoArquivo(resp: TokenResp, configuracao: boolean) {
+  const escopos = resp.scope?.split(/\s+/) ?? [];
+  return escopos.includes(ESCOPO_MODIFICAR) && (!configuracao || escopos.includes(ESCOPO_CONFIGURACAO));
 }
 
 export function tentarLoginAutomatico(): Promise<UsuarioGoogle | null> {
@@ -181,14 +220,13 @@ export async function garantirEnvioGmail(): Promise<string> {
   const contexto = contextoDaSessao();
   if (!contexto.email) throw new Error("GMAIL_SEM_ENVIO");
   await prepararLoginGoogle();
-  const atual = lerTokenGmail();
+  const atual = lerTokenGmailValido();
   if (atual && await tokenEnvia(atual) && await tokenDaConta(atual,contexto)) return atual;
-  const resp = await pedirTokenGmail("consent");
+  const resp = await pedirTokenGmail("", { email: contexto.email });
   if (!resp.access_token || !(await tokenDaConta(resp.access_token,contexto))) throw new Error("Selecione a mesma conta usada para entrar no Maicon.");
   if (!(await tokenEnvia(resp.access_token)) || !sessaoAindaAtual(contexto)) throw new Error("GMAIL_SEM_ENVIO");
   const segundos = Number(resp.expires_in) || 3600;
   const expiraEm = Date.now() + segundos * 1000;
   gravarTokenGmail(resp.access_token, expiraEm);
-  agendarRenovacao(expiraEm);
   return resp.access_token;
 }

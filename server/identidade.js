@@ -47,14 +47,23 @@ export async function adotarTokenGoogle(emailConta, acesso) {
   const token = String(acesso ?? "").trim();
   if (!email || !token || token.startsWith("maicon.") || token.length > 4096) return "";
   const cliente = String(process.env.VITE_GOOGLE_CLIENT_ID ?? "").trim();
-  const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`);
+  const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`, { signal: AbortSignal.timeout(8000) });
   const corpo = await info.json().catch(() => ({}));
-  const dono = String(corpo.email || "").trim().toLowerCase();
   const aud = String(corpo.aud || corpo.azp || corpo.audience || corpo.issued_to || "");
-  if (!info.ok || !dono || dono !== email || (cliente && aud && aud !== cliente)) return "";
-  const atual = db.prepare("SELECT id FROM sessoes WHERE email = ?").get(email);
-  if (!atual) return "";
-  db.prepare("UPDATE sessoes SET google = ? WHERE email = ?").run(token, email);
+  if (!info.ok || (cliente && aud !== cliente)) return "";
+  let dono = String(corpo.email || "").trim().toLowerCase();
+  if (!dono) {
+    const perfil = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000),
+    });
+    if (!perfil.ok) return "";
+    const dados = await perfil.json().catch(() => ({}));
+    dono = String(dados.email || "").trim().toLowerCase();
+  }
+  if (dono !== email) return "";
+  db.prepare(`INSERT INTO sessoes (id, email, nome, google) VALUES (?, ?, ?, ?)
+    ON CONFLICT(email) DO UPDATE SET google = excluded.google`)
+    .run(`maicon.${randomBytes(32).toString("base64url")}`, email, email, token);
   return token;
 }
 

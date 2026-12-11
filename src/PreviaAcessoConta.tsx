@@ -9,11 +9,11 @@ const ferramentas: Record<string, string> = {
   fontes:"Busca com fontes", mapa:"Mapa da carga", mapa_ais:"Posição do navio (AIS)", devolucoes:"Devolução de contêineres", simulador:"Simulador de atrasos",
   documentos:"Checklist documental", vgm_lacre:"VGM e lacres", custos:"Custos e faturas", oferta_embarque:"Oferta × embarque",
   peso_aereo:"Peso aéreo", itens_carga:"Itens da carga", gargalos:"Análise de gargalos", transportadoras:"Ranking de transportadoras",
-  plantao:"Passagem de plantão", janelas:"Coletas e entregas", relatorio:"Relatórios por pergunta",
+  plantao:"Passagem de plantão", janelas:"Coletas e entregas", relatorio:"Relatórios por pergunta", armadores_rota:"Armadores por rota",
 };
 
 const capacidades: Record<string,string> = {
-  verChat:"Chat", verInteligencia:"Inteligência", verPendencias:"Pendências", verLog:"Histórico",
+  verChat:"Chat", verPessoal:"Maicon Pessoal", verInteligencia:"Inteligência", verPendencias:"Pendências", verLog:"Histórico",
   verMemoria:"Ver memória", verConsulta:"Consultar dados", fazerLog:"Consultar alterações",
   fazerMemoria:"Editar memória", fazerSql:"SQL livre", fazerRelatorio:"Relatórios", fazerExcel:"Exportar Excel",
 };
@@ -126,7 +126,9 @@ export function PermissoesInteligenciaConta({ atual, admin, adminFixo, ajustes, 
         )}
       </div>
       {!previa ? <p role="status">{atual?.erro ? "Não foi possível carregar as ferramentas do setor." : "Carregando ferramentas do setor…"}</p> : <>
-        {!previa.capacidades.verInteligencia && <p>Ative o acesso à Inteligência para liberar as ferramentas selecionadas.</p>}
+        {!previa.capacidades.verInteligencia && <p>{previa.setor === "qualidade"
+          ? "A Qualidade usa o chat de procedimentos."
+          : "Ative o acesso à Inteligência para liberar as ferramentas selecionadas."}</p>}
         <div className="chat-conta-opcoes">
           {Object.entries(ferramentas).map(([acao, nome]) => {
             const requisito = acao === "relatorio" && !previa.capacidades.fazerRelatorio ? "Requer a permissão de relatórios." :

@@ -30,7 +30,9 @@ if (!db.prepare("PRAGMA table_info(acessos)").all().some(coluna=>coluna.name==="
 const colunasIa = new Set(db.prepare("PRAGMA table_info(acessos)").all().map(coluna=>coluna.name));
 if (!colunasIa.has("nivel_ia")) db.exec("ALTER TABLE acessos ADD COLUMN nivel_ia TEXT NOT NULL DEFAULT 'personalizado'");
 if (!colunasIa.has("ver_chat")) db.exec("ALTER TABLE acessos ADD COLUMN ver_chat INTEGER NOT NULL DEFAULT 1");
+if (!colunasIa.has("ver_pessoal")) db.exec("ALTER TABLE acessos ADD COLUMN ver_pessoal INTEGER NOT NULL DEFAULT 1");
 if (!colunasIa.has("ajustes_inteligencia")) db.exec("ALTER TABLE acessos ADD COLUMN ajustes_inteligencia TEXT NOT NULL DEFAULT '{}'");
+if (!colunasIa.has("tour_apresentado")) db.exec("ALTER TABLE acessos ADD COLUMN tour_apresentado INTEGER NOT NULL DEFAULT 0");
 try {
   db.exec("ALTER TABLE acessos ADD COLUMN removida INTEGER NOT NULL DEFAULT 0");
 } catch {
@@ -154,6 +156,7 @@ const PADRAO = {
   papel: "usuario",
   nivelIa: "personalizado",
   verChat: true,
+  verPessoal: true,
   verLog: false,
   verMemoria: false,
   verPendencias: true,
@@ -202,6 +205,7 @@ function linhaParaPermissao(linha, email, configuracao=false) {
       removida: true,
       nivelIa: "bloqueado",
       verChat: false,
+      verPessoal: false,
       verLog: false,
       verMemoria: false,
       verPendencias: false,
@@ -223,6 +227,7 @@ function linhaParaPermissao(linha, email, configuracao=false) {
         papel: admin ? "admin" : "usuario",
         nivelIa: nivelIaDe(linha.nivel_ia),
         verChat: Boolean(linha.ver_chat),
+        verPessoal: Boolean(linha.ver_pessoal),
         verLog: Boolean(linha.ver_log),
         verMemoria: Boolean(linha.ver_memoria),
         verPendencias: Boolean(linha.ver_pendencias),
@@ -246,6 +251,7 @@ function linhaParaPermissao(linha, email, configuracao=false) {
       adminFixo,
       nivelIa: "administrador",
       verChat: true,
+      verPessoal: adminFixo || base.verPessoal,
       verLog: true,
       verMemoria: true,
       verPendencias: true,
@@ -280,6 +286,11 @@ export function permissaoDe(email) {
 }
 
 const VISTO_MS = 10 * 60 * 1000;
+
+export function registrarPrimeiroTour(email) {
+  return db.prepare("UPDATE acessos SET tour_apresentado = 1 WHERE email = ? AND removida = 0 AND tour_apresentado = 0")
+    .run(contaDe(email)).changes === 1;
+}
 
 function gravarNomeEFoto(conta, nomeLimpo, fotoNova, visto) {
   db.prepare(
@@ -385,6 +396,7 @@ export function salvarConta(email, dados) {
       ver_inteligencia = COALESCE(?, ver_inteligencia),
       nivel_ia = COALESCE(?, nivel_ia),
       ver_chat = COALESCE(?, ver_chat),
+      ver_pessoal = COALESCE(?, ver_pessoal),
       ajustes_inteligencia = COALESCE(?, ajustes_inteligencia)
      WHERE email = ?`,
   ).run(
@@ -404,6 +416,7 @@ export function salvarConta(email, dados) {
     typeof dados.verInteligencia === "boolean" ? Number(dados.verInteligencia) : null,
     dados.nivelIa == null ? null : nivelIaDe(dados.nivelIa),
     typeof dados.verChat === "boolean" ? Number(dados.verChat) : null,
+    typeof dados.verPessoal === "boolean" ? Number(dados.verPessoal) : null,
     ajustes === undefined ? null : JSON.stringify(ajustesDaInteligencia(ajustes)),
     conta,
   );

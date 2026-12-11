@@ -81,6 +81,9 @@ html :is(.chat-assistant, .chat-rota-tela) :is(.resposta, .painel-ti, .hl-root, 
   --hl-accent-line: var(--reply-accent-line);
   --hl-new-bg: var(--reply-success-soft);
   --hl-new-line: color-mix(in srgb, var(--reply-success) 35%, transparent);
+  --hl-add: var(--reply-success);
+  --hl-upd: var(--reply-warning);
+  --hl-del: var(--reply-accent);
   --vr-panel: var(--reply-surface);
   --vr-card: var(--reply-elevated);
   --vr-line: var(--reply-border);
@@ -158,7 +161,8 @@ html .chat-assistant .atividade-linha.atrasada .atividade-meta div:first-child d
 html .chat-assistant :is(.atividade-nome, .resposta .empresa) { font-size: 14px; font-weight: 650; line-height: 1.5; }
 html .chat-assistant :is(.atividade-nota, .resposta-detalhe) { color: var(--reply-muted); font-size: 12px; line-height: 1.6; }
 html .chat-assistant :is(.historico-log .avatar, .hl-avatar) { color: var(--reply-accent); border-color: var(--reply-accent-line); background: var(--reply-accent-soft); }
-html .chat-assistant :is(.historico-log .tipo, .hl-tipo, .resposta .codigo, .atividade-codigo, .chat-previa-campos span, .gatilhos-nova, .chat-rota .selo) { border-radius: 6px; font-size: 11px; }
+html .chat-assistant .hl-tipo { border-radius: 999px; font-size: 11px; }
+html .chat-assistant :is(.historico-log .tipo, .resposta .codigo, .atividade-codigo, .chat-previa-campos span, .gatilhos-nova, .chat-rota .selo) { border-radius: 6px; font-size: 11px; }
 html .chat-assistant :is(.resposta .codigo, .atividade-codigo, .chat-previa-campos span, .gatilhos-nova) { color: var(--reply-accent); border-color: var(--reply-accent-line); background: var(--reply-accent-soft); }
 
 html .chat-assistant a { color: var(--reply-accent); text-underline-offset: 3px; }
@@ -171,7 +175,7 @@ html .chat-assistant :is(.chat-previa-acoes button, .chat-email-enviar, .chat-mo
 html .chat-assistant :is(.chat-previa-acoes button, .chat-email-enviar, .chat-modelo-enviar):hover:not(:disabled) { background: var(--reply-action-hover); border-color: var(--reply-action-hover); }
 html .chat-assistant :is(button, a, input, textarea, select):focus-visible { outline: 2px solid var(--reply-accent); outline-offset: 3px; }
 html .chat-assistant :is(.chat-email, .chat-modelo) :is(input, textarea, select) { border-color: var(--reply-border); border-radius: 8px; background: var(--reply-elevated); color: var(--reply-text); font: inherit; }
-html .chat-assistant :is(.chat-modelo-destinos, .chat-modelo-atividades) { background: var(--reply-surface); color: var(--reply-text); border-color: var(--reply-border); border-radius: var(--reply-radius-inner); }
+html .chat-assistant :is(.chat-modelo-destinos, .chat-modelo-atividades, .chat-cotacao-campos) { background: var(--reply-surface); color: var(--reply-text); border-color: var(--reply-border); border-radius: var(--reply-radius-inner); }
 html .chat-assistant .chat-modelo-destinos span { background: var(--reply-elevated); color: var(--reply-text); }
 html .chat-assistant .chat-modelo-atividades strong { color: var(--reply-accent); }
 .chat-consulta-linha :is(.chat-ver-consulta, .chat-ferramenta) { border-color: var(--reply-border); color: var(--reply-accent); border-radius: 6px; }
@@ -246,20 +250,42 @@ html .chat-assistant .resposta-documento + .resposta-documento { margin-top: 22p
 
 .chat-procedimentos {
   margin-top: 14px;
+  overflow: hidden;
   border: 1px solid var(--reply-border);
   border-radius: var(--reply-radius);
   background: var(--reply-surface);
 }
-html .chat-assistant .chat-procedimentos-lista { margin: 0; padding: 0; list-style: none; }
-.chat-procedimentos-lista li + li, .chat-procedimentos details { border-top: 1px solid var(--reply-border); }
+.chat-procedimentos-topo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 10px 10px 16px;
+  border-bottom: 1px solid var(--reply-border);
+}
+.chat-procedimentos-topo strong { color: var(--reply-muted); font-size: 12px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
+.chat-procedimentos-topo input {
+  width: min(260px, 100%);
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--reply-border);
+  border-radius: 999px;
+  outline: none;
+  background: var(--reply-cell);
+  color: var(--reply-text);
+  font: inherit;
+  font-size: 13px;
+}
+.chat-procedimentos-topo input:focus { border-color: var(--reply-accent-line); box-shadow: 0 0 0 3px var(--reply-accent-soft); }
+html .chat-assistant .chat-procedimentos-lista { margin: 0; padding: 6px; list-style: none; }
 .chat-procedimentos-lista button {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto 10px;
+  grid-template-columns: 32px minmax(0, 1fr) auto 10px;
   align-items: center;
   gap: 12px;
   width: 100%;
   min-height: 48px;
-  padding: 10px 14px;
+  padding: 8px 10px;
   border: 0;
   border-radius: var(--reply-radius-inner);
   background: transparent;
@@ -267,12 +293,43 @@ html .chat-assistant .chat-procedimentos-lista { margin: 0; padding: 0; list-sty
   text-align: left;
   font: inherit;
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 1.4;
   cursor: pointer;
+  transition: background .15s ease;
 }
-.chat-procedimento-icone { display: grid; color: var(--reply-muted); }
+.chat-procedimento-icone {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--reply-accent-soft);
+  color: var(--reply-accent);
+}
 .chat-procedimento-titulo { font-weight: 550; overflow-wrap: anywhere; }
-.chat-procedimentos-lista small { color: var(--reply-muted); font-size: 12px; white-space: nowrap; }
+.chat-procedimento-codigo {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 1px 7px;
+  border: 1px solid var(--reply-accent-line);
+  border-radius: 6px;
+  color: var(--reply-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  vertical-align: 1px;
+}
+.chat-procedimentos-lista small {
+  padding: 2px 8px;
+  border: 1px solid var(--reply-border);
+  border-radius: 999px;
+  background: var(--reply-cell);
+  color: var(--reply-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .chat-procedimento-seta {
   grid-column: 4;
   justify-self: center;
@@ -282,25 +339,41 @@ html .chat-assistant .chat-procedimentos-lista { margin: 0; padding: 0; list-sty
   border-top: 1.5px solid currentColor;
   color: var(--reply-muted);
   transform: rotate(45deg);
+  transition: transform .15s ease, color .15s ease;
 }
-.chat-procedimentos summary {
-  padding: 10px 14px;
-  border-radius: var(--reply-radius-inner);
+.chat-procedimentos-lista button:not(:disabled):hover .chat-procedimento-seta { color: var(--reply-text); transform: translateX(2px) rotate(45deg); }
+.chat-procedimentos-mais {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 14px;
+  border: 0;
+  border-top: 1px solid var(--reply-border);
+  background: transparent;
   color: var(--reply-muted);
+  font: inherit;
   font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
 }
-.chat-procedimentos details[open] > summary { border-bottom: 1px solid var(--reply-border); }
-.chat-procedimentos :is(button:not(:disabled), summary):hover { background: var(--reply-elevated); }
-.chat-procedimentos :is(button, summary):focus-visible { outline: 2px solid var(--reply-accent); outline-offset: -2px; }
+.chat-procedimentos-mais .chat-procedimento-seta { transform: rotate(135deg) translate(-1px, 1px); }
+.chat-procedimentos-mais .chat-procedimento-seta.aberta { transform: rotate(-45deg) translate(-1px, 1px); }
+.chat-procedimentos-mais:hover { color: var(--reply-text); }
+html .chat-assistant .chat-procedimentos-vazio { margin: 0; padding: 18px 16px; color: var(--reply-muted); font-size: 13px; text-align: center; }
+.chat-procedimentos :is(.chat-procedimentos-lista button:not(:disabled), .chat-procedimentos-mais):hover { background: var(--reply-elevated); }
+.chat-procedimentos button:focus-visible { outline: 2px solid var(--reply-accent); outline-offset: -2px; }
 .chat-procedimentos button:disabled { opacity: .62; cursor: default; }
 
 @media (max-width: 550px) {
-  .chat-procedimentos-lista button { grid-template-columns: 17px minmax(0, 1fr) 10px; gap: 3px 10px; }
-  .chat-procedimento-icone { grid-row: 1; }
+  .chat-procedimentos-topo { flex-wrap: wrap; }
+  .chat-procedimentos-topo input { width: 100%; }
+  .chat-procedimentos-lista button { grid-template-columns: 32px minmax(0, 1fr) 10px; gap: 3px 10px; }
+  .chat-procedimento-icone { grid-row: 1 / span 2; }
   .chat-procedimento-titulo { grid-column: 2; }
-  .chat-procedimentos-lista small { grid-column: 2; grid-row: 2; }
-  .chat-procedimento-seta { grid-column: 3; grid-row: 1; }
+  .chat-procedimentos-lista small { grid-column: 2; grid-row: 2; justify-self: start; }
+  .chat-procedimento-seta { grid-column: 3; grid-row: 1 / span 2; }
 }
 
 html .chat-assistant .resposta-documento-topo { margin-bottom: 20px; }
@@ -401,4 +474,27 @@ html .chat-assistant .chat-previa-acoes button svg { flex-shrink:0; color:var(--
 html .chat-assistant .chat-previa-acoes small { color:var(--reply-muted); font-size:12px; line-height:1.5; }
 html .chat-assistant .chat-previa .chat-relatorio-tabela th { color:var(--reply-muted); }
 @media (prefers-reduced-motion:reduce) { html .fila-atividades footer button { transition:none; } }
-.chat-resposta-agente { border: 1px solid currentColor; border-radius: 99px; padding: 2px 8px; font-size: .72rem; font-weight: 600; opacity: .78; }
+.chat-resposta-agente {
+  --reply-agent-divider: #52555e;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: #b7c0d0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.chat-resposta-agente::before {
+  content: "";
+  width: 1px;
+  height: 12px;
+  flex: none;
+  background: var(--reply-agent-divider);
+}
+
+html.tema-claro .chat-resposta-agente {
+  --reply-agent-divider: #a3abb7;
+  color: #405872;
+}

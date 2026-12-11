@@ -1,12 +1,11 @@
 import { formatarDatasNoTexto } from "./datas";
-import { botaoDaPergunta, consultaDeAtividade } from "../server/intencaoAtividade.js";
+import { botaoDaPergunta, situacaoPedidaDasAtividades } from "../server/intencaoAtividade.js";
 import { pedidoProjetoTarefas } from "../server/projetoPedido.js";
 import { pedidoFichaCliente } from "../server/pedidoFicha.js";
 import { perguntaMeuDia } from "../server/pedidoMeuDia.js";
 
 export type Receita = { nome: string; args: Record<string, unknown> };
 
-const CHAVE = "maicon-receitas";
 const PROCESSO = "\\b([A-Za-z]{1,4}\\d{2,6}-\\d{2}(?:\\s+teste)?)\\b";
 
 const FIXAS: Record<string, Receita[]> = {
@@ -185,6 +184,7 @@ const VARIAVEIS: { re: RegExp; montar: (m: RegExpMatchArray) => Receita[] }[] = 
         args: {
           numero: (m[1] || m[2]).toUpperCase(),
           ...(nome ? { codigo: nome } : {}),
+          situacao: situacaoPedidaDasAtividades(texto) || undefined,
           pendentes: /pendent/i.test(texto),
           requisitos: /o que falta|o que precisa|requisit|obrigat/i.test(texto),
         },
@@ -195,16 +195,6 @@ const VARIAVEIS: { re: RegExp; montar: (m: RegExpMatchArray) => Receita[] }[] = 
 
 function chaveDa(pergunta: string) {
   return pergunta.replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-function ler(): Record<string, Receita[]> {
-  try {
-    const dados = JSON.parse(localStorage.getItem(CHAVE) || "{}") as unknown;
-    if (!dados || typeof dados !== "object") return {};
-    return dados as Record<string, Receita[]>;
-  } catch {
-    return {};
-  }
 }
 
 function semente(pergunta: string): Receita[] | null {
@@ -234,20 +224,7 @@ function semente(pergunta: string): Receita[] | null {
 
 export function receitaSalva(pergunta: string): Receita[] | null {
   if (pedidoFichaCliente([{ role: "user", content: pergunta }])?.perguntar) return null;
-  const fixa = semente(pergunta);
-  if (fixa) return fixa;
-  const salvas = ler()[chaveDa(pergunta)];
-  if (consultaDeAtividade(pergunta) && Array.isArray(salvas) && salvas.some((r) => r.nome === "comando_bot" || r.args?.concluir || r.args?.restaurar || r.args?.botao)) return null;
-  if (Array.isArray(salvas) && salvas.length) return salvas;
-  return null;
-}
-
-export function guardarReceita(pergunta: string, ferramentas: Receita[]) {
-  const uteis = ferramentas.filter((item) => item.nome && item.args);
-  if (!uteis.length) return;
-  const todas = ler();
-  todas[chaveDa(pergunta)] = uteis.slice(0, 4);
-  localStorage.setItem(CHAVE, JSON.stringify(todas));
+  return semente(pergunta);
 }
 
 const LINHAS_NO_CHAT = 30;

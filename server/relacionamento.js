@@ -10,10 +10,7 @@ const MEDIDAS = `
   SUM(CASE WHEN Fat.IdFatura_Financeira IS NOT NULL AND ISNULL(Fat.Em_Aberto, 0) = 1 THEN ISNULL(Fat.Valor_Residual, Fat.Valor) ELSE 0 END) AS Aberto
 `;
 
-const JUNTOS = `
-  FROM cad_Pessoa Cli
-  LEFT JOIN cad_Cliente Cad ON Cad.IdPessoa = Cli.IdPessoa
-  LEFT JOIN cad_Cliente_Classificacao Class ON Class.IdCliente_Classificacao = Cad.IdCliente_Classificacao
+const FATURAS_CLIENTE = `
   LEFT JOIN mov_Registro_Financeiro Reg ON Reg.IdPessoa = Cli.IdPessoa
   LEFT JOIN mov_Fatura_Financeira Fat ON Fat.IdRegistro_Financeiro = Reg.IdRegistro_Financeiro
     AND Fat.Data_Cancelamento IS NULL
@@ -32,6 +29,13 @@ const JUNTOS = `
         AND Lhs.IdCliente IS NOT NULL
         AND Lhs.IdCliente <> Reg.IdPessoa
     )
+`;
+
+const JUNTOS = `
+  FROM cad_Pessoa Cli
+  LEFT JOIN cad_Cliente Cad ON Cad.IdPessoa = Cli.IdPessoa
+  LEFT JOIN cad_Cliente_Classificacao Class ON Class.IdCliente_Classificacao = Cad.IdCliente_Classificacao
+  ${FATURAS_CLIENTE}
 `;
 
 export function nivelDaClassificacao(nome) {
@@ -112,6 +116,23 @@ export async function relacionamentoPorNomes(pool, nomes) {
     WHERE LTRIM(RTRIM(Cli.Nome)) IN (${marcas.join(", ")})
     GROUP BY LTRIM(RTRIM(Cli.Nome))`);
   return r.recordset.map(montarEncarte).filter((item) => item.nome);
+}
+
+export async function titulosAbertosDoCliente(pool, idCliente) {
+  const comando = `
+    SELECT TOP 12 Fat.Numero AS Numero, Fat.Data_Vencimento AS Vencimento,
+      COUNT(*) OVER () AS Abertas,
+      SUM(CASE WHEN Fat.Data_Vencimento < CAST(GETDATE() AS date) THEN 1 ELSE 0 END) OVER () AS Vencidas,
+      CASE WHEN Fat.Data_Vencimento < CAST(GETDATE() AS date) THEN 'Em atraso'
+        WHEN Fat.Data_Vencimento IS NULL THEN 'Sem vencimento informado'
+        WHEN Fat.Data_Vencimento < DATEADD(day, 1, CAST(GETDATE() AS date)) THEN 'Vence hoje'
+        ELSE 'A vencer' END AS Situacao
+    FROM cad_Pessoa Cli
+    ${FATURAS_CLIENTE}
+    WHERE Cli.IdPessoa = @id AND ISNULL(Fat.Em_Aberto, 0) = 1
+    ORDER BY CASE WHEN Fat.Data_Vencimento IS NULL THEN 1 ELSE 0 END, Fat.Data_Vencimento, Fat.IdFatura_Financeira`;
+  const resultado = await pool.request().input("id", sql.Int, idCliente).query(comando);
+  return resultado.recordset;
 }
 
 const FILTRO_NIVEL = {

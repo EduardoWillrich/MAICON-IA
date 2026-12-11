@@ -8,6 +8,7 @@ import { consultarAisDoProcesso, consultarCarteiraMapa, consultarMapaEmbarque, c
 import { consultarAnalise, filaDocumentalChegadas, normalizarBusca, passagemPlantao, simularPrazos } from "./analisesOperacionais.js";
 import { acoesCarga, consultarCarga, consultarDevolucoes, consultarJanelas } from "./cargaInteligencia.js";
 import { conferirTaxas } from "./conferenciaFaturamento.js";
+import { consultarArmadoresDaRota } from "./armadoresRota.js";
 
 const lista = ["gargalos","transportadoras","relatorio"];
 const limparTexto = v => String(v ?? "").replace(/<[^>]*>/g," ").replace(/&nbsp;/gi," ").replace(/&amp;/gi,"&").replace(/\s+/g," ").trim();
@@ -298,7 +299,47 @@ async function retornoEntrega(pool,processo) {
   return {resposta:`Rascunho para revisar\n\nOlá! Segue uma atualização sobre o embarque ${processo.Numero_Processo}. ${situacao} ${explicacao}\n\nFico à disposição.`};
 }
 
+async function origemDoAcompanhamento(pool, pedido, processo) {
+  const referencia = String(pedido.referencia ?? "").trim().slice(0, 240);
+  const data = /^\d{2}\/\d{2}(?:\/\d{4})?$/.test(pedido.data) ? pedido.data : "";
+  const recente = pedido.recente === true;
+  const metadados = await pool.request().query("SELECT COL_LENGTH('dbo.mov_Acompanhamento', 'IdAtividade') AS TemAtividade");
+  const temAtividade = metadados.recordset[0]?.TemAtividade > 0;
+  // O catálogo conhecido vincula a nota ao projeto. Só relacione uma atividade se existir o vínculo direto nesta base.
+  const vinculo = temAtividade
+    ? `LEFT JOIN dbo.mov_Atividade Ati ON Ati.IdAtividade = A.IdAtividade AND Ati.IdProjeto_Atividade = A.IdProjeto_Atividade
+       LEFT JOIN dbo.cad_Tarefa Tar ON Tar.IdTarefa = Ati.IdTarefa`
+    : "";
+  const { recordset: notas } = await pool.request()
+    .input("projeto", sql.Int, processo.IdProjeto_Atividade)
+    .input("data", sql.VarChar(10), data)
+    .input("referencia", sql.NVarChar(240), referencia)
+    .query(`
+      SELECT TOP ${recente ? 1 : 2} A.Data, A.Titulo
+        ${temAtividade ? ", Tar.Codigo, Tar.Descricao AS Atividade" : ""}
+      FROM dbo.mov_Acompanhamento A
+      ${vinculo}
+      WHERE A.IdProjeto_Atividade = @projeto
+        AND (@data = '' OR LEFT(CONVERT(char(10), A.Data, 103), LEN(@data)) = @data)
+        AND (@referencia = '' OR CHARINDEX(@referencia, CONVERT(nvarchar(max), A.Descricao)) > 0
+          OR CHARINDEX(@referencia, A.Titulo) > 0)
+      ORDER BY A.Data DESC, A.IdAcompanhamento DESC`);
+  const identificacao = `no processo **${processo.Numero_Processo}**`;
+  if (!notas.length) return { resposta: `Não encontrei esse acompanhamento ${identificacao}. Pode informar a data ou copiar um trecho da nota?` };
+  if (notas.length > 1) return { resposta: `Há mais de um acompanhamento que pode ser o citado ${identificacao}. Informe a data ou cole um trecho da nota entre aspas.` };
+  const nota = notas[0];
+  const dia = nota.Data instanceof Date ? nota.Data.toISOString().slice(0, 10).split("-").reverse().join("/") : "";
+  const titulo = limparTexto(nota.Titulo).slice(0, 150);
+  const acompanhamento = [titulo ? `“${titulo}”` : "", dia ? `de ${dia}` : ""].filter(Boolean).join(" ");
+  const trecho = acompanhamento ? ` ${acompanhamento}` : "";
+  const atividade = limparTexto(nota.Atividade);
+  if (!atividade) return { resposta: `Encontrei o acompanhamento${trecho} ${identificacao}. O HeadCargo não registra um vínculo com a atividade que gerou essa nota.` };
+  const codigo = String(nota.Codigo ?? "").trim();
+  return { resposta: `A atividade registrada para o acompanhamento${trecho} ${identificacao} é **${[codigo, atividade].filter(Boolean).join(" · ")}**.` };
+}
+
 export async function consultarInteligencia(pool,pedido,ctx) {
+  if (pedido.acao === "armadores_rota") return consultarArmadoresDaRota(pool,pedido,ctx);
   if (lista.includes(pedido.acao)) return consultarAnalise(pool,pedido,ctx);
   if (pedido.acao === "plantao") return passagemPlantao(pool,pedido,ctx);
   if (pedido.acao==="documentos" && pedido.modo==="filaChegadas") return filaDocumentalChegadas(pool,pedido,ctx);
@@ -316,7 +357,10 @@ export async function consultarInteligencia(pool,pedido,ctx) {
   const processo=await processoAutorizado(pool,pedido.numero,ctx);
   if (pedido.acao==="mapa_ais") return consultarAisDoProcesso(pool,processo,pedido);
   if (pedido.acao==="mapa_rotas_destino") return consultarRotasDoDestino(pool,processo,pedido.trecho,ctx);
-  if (pedido.acao==="fontes") return pedido.modo==="retornoEntrega" ? retornoEntrega(pool,processo) : buscarFontes(pool,pedido,ctx,processo);
+  if (pedido.acao==="fontes") {
+    if (pedido.modo==="origemAcompanhamento") return origemDoAcompanhamento(pool,pedido,processo);
+    return pedido.modo==="retornoEntrega" ? retornoEntrega(pool,processo) : buscarFontes(pool,pedido,ctx,processo);
+  }
   if (pedido.acao==="documentos") return pedido.modo==="draft" ? conferirDraft(pool,pedido,ctx,processo) : checklist(pool,pedido,ctx);
   if (pedido.acao==="custos") return custos(pool,processo,ctx);
   const mapa=await consultarMapaEmbarque(pool,pedido.numero,ctx,processo,pedido.acao==="mapa");

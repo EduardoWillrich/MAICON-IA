@@ -29,7 +29,7 @@ test("não aprende uma resposta que admitiu falha", () => {
     {
       role: "assistant",
       content: "",
-      tool_calls: [{ id: "1", function: { name: "localizar_processo", arguments: "{\"numero\":\"IM5944-26\"}" } }],
+      tool_calls: [{ id: "1", function: { name: "ficha_processo", arguments: "{\"numero\":\"IM5944-26\"}" } }],
     },
     { role: "tool", tool_call_id: "1", content: "Processo IM5944-26" },
     { role: "assistant", content: "Não consegui retornar a lista de propostas." },

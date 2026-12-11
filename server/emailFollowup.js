@@ -310,7 +310,7 @@ function textoDoHtml(html) {
     .slice(0, 20000);
 }
 
-async function enviarPeloGmail(token, { para, assunto, html, textoPlano, numero }) {
+async function enviarPeloGmail(token, { para, cco = [], assunto, html, textoPlano, numero }) {
   const acesso = texto(token);
   if (!acesso) throw new Error("A sessão do Gmail expirou. Autorize o envio na janela do Google.");
   const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(acesso)}`);
@@ -326,6 +326,7 @@ async function enviarPeloGmail(token, { para, assunto, html, textoPlano, numero 
   const alternativo = "alt-email";
   const partes = [
     `To: ${para.join(", ")}`,
+    ...(cco.length ? [`Bcc: ${cco.join(", ")}`] : []),
     `Subject: ${cabeca(assunto)}`,
     "MIME-Version: 1.0",
     `Content-Type: multipart/related; boundary="${relacionado}"`,
@@ -371,7 +372,7 @@ async function enviarPeloGmail(token, { para, assunto, html, textoPlano, numero 
     throw new Error("O Google não autorizou o envio. Saia e entre de novo, marcando o envio de e-mails.");
   }
   if (!resp.ok) throw new Error(dados?.error?.message || "Não consegui enviar o e-mail.");
-  return { enviado: true, para, numero: numero || "", assunto };
+  return { enviado: true, para, cco, numero: numero || "", assunto };
 }
 
 export async function enviarHtmlGmail(token, opcoes = {}) {
@@ -379,7 +380,8 @@ export async function enviarHtmlGmail(token, opcoes = {}) {
   const html = String(opcoes.html ?? "");
   if (!assunto || !html.trim()) throw new Error("O e-mail não tem assunto ou corpo para enviar.");
   const para = listaDeEmails(opcoes.para, "Informe um e-mail válido para enviar.");
-  return enviarPeloGmail(token, { para, assunto, html, textoPlano: texto(opcoes.texto), numero: texto(opcoes.numero) });
+  const cco = texto(opcoes.cco) ? listaDeEmails(opcoes.cco, "Informe e-mails válidos em Cco.") : [];
+  return enviarPeloGmail(token, { para, cco, assunto, html, textoPlano: String(opcoes.texto ?? "").trim(), numero: texto(opcoes.numero) });
 }
 
 export async function enviarFollowupGmail(token, modelo, opcoes = {}) {

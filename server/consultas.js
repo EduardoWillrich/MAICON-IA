@@ -86,7 +86,7 @@ export function textoConsultasProntas() {
   return `CONSULTAS PRONTAS (já validadas; reuse uma destas se servir à pergunta, trocando só o filtro):\n${blocos.join("\n\n")}\n`;
 }
 
-function palavrasDoPedido(termo) {
+export function palavrasDoPedido(termo) {
   return [...new Set(
     String(termo ?? "")
       .normalize("NFD")

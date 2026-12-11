@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  amostraDaConsulta,
   colunasDoSql,
   conferirTabelas,
   lerJulgamento,
-  respostaConfereComRetorno,
   rodadasDesdePergunta,
   tabelasDoSql,
 } from "../server/avaliacaoConsulta.js";
@@ -102,8 +102,7 @@ test("conta só as consultas desta pergunta e lê o julgamento", () => {
     motivo: "tabela errada",
     deNovo: true,
   });
-  assert.equal(lerJulgamento("sem json").ok, true);
-  assert.equal(respostaConfereComRetorno("segue o bloco\n```rota\nnavio\n```", []), true);
+  assert.equal(lerJulgamento("sem json").ok, null);
 });
 
 test("aceita o formato que o chat envia, com dbo e tabela markdown", () => {
@@ -189,7 +188,7 @@ test("aceita colchetes, maiúsculas, catálogo em texto e a leitura da pergunta 
   assert.equal(conferirTabelas(segue).ok, true);
 });
 
-test("ignora SQL antigo, lê argumentos em objeto e julga o texto copiado", () => {
+test("ignora SQL antigo, lê argumentos em objeto e mostra ao revisor os retornos do turno", () => {
   const mensagens = [
     ...volta("executar_sql", { sql: "SELECT X FROM mov_Atividade_Historico" }, "Erro: falhou", "antiga"),
     { role: "user", content: "resumo IM1-26" },
@@ -216,11 +215,15 @@ test("ignora SQL antigo, lê argumentos em objeto e julga o texto copiado", () =
 
   const amostra = "Cliente Casa Azul, processo IM1020-26, abertura 02/03/2026, vendedor Marina Costa, referência REF-9.";
   const comDados = [
+    ...volta("executar_sql", {}, "Resultado de outro pedido."),
     { role: "user", content: "quem é o cliente" },
-    { role: "tool", tool_call_id: "sql", content: amostra },
+    ...volta("listar_colunas", {}, "Catálogo de pessoas."),
+    ...volta("ficha_processo", {}, amostra),
+    ...volta("processos_abertos_cliente", {}, "Erro: integração indisponível."),
   ];
-  assert.equal(respostaConfereComRetorno(`O cliente é a Casa Azul.\n${amostra}`, comDados), true);
-  assert.equal(respostaConfereComRetorno("O cliente é a Empresa Inventada Ltda e o lucro foi R$ 9.999,00.", comDados), false);
+  assert.match(amostraDaConsulta(comDados), /Cliente Casa Azul/);
+  assert.match(amostraDaConsulta(comDados), /Erro: integração indisponível/);
+  assert.doesNotMatch(amostraDaConsulta(comDados), /Resultado de outro pedido|Catálogo de pessoas/);
   assert.equal(lerJulgamento('```json\n{"ok":false,"motivo":"coluna inventada"}\n```').deNovo, true);
   assert.equal(lerJulgamento('{"ok":false,"motivo":"texto confuso","deNovo":false}').deNovo, false);
   assert.equal(lerJulgamento('{"ok":true}').ok, true);

@@ -24,6 +24,21 @@ export function consultaDeAtividade(texto) {
   return /atividad/.test(t) && !botaoDaPergunta(t) && /\b(?:leia|ler|consulte|consultar|mostre|mostrar|veja|ver|diga|qual|quais|como|o que falta|o que precis[ao]|o que devo|o que tem que|sem alterar|sem concluir)\b/.test(t);
 }
 
+export function situacaoPedidaDasAtividades(texto, anterior = "") {
+  const pedido = normalizar(texto).split("\n\ntexto lido da imagem:")[0];
+  const continuacao = /^\s*(?:e\s+)?(?:as\s+)?(?:concluidas?|pendentes?|abertas?|canceladas?|atrasadas?|nao (?:concluidas?|realizadas?|iniciadas?)|em (?:andamento|espera))[?!.\s]*$/.test(pedido) &&
+    /\batividades\b/.test(normalizar(anterior));
+  if ((!/\batividades\b/.test(pedido) && !continuacao) || botaoDaPergunta(pedido)) return "";
+  const filtros = [
+    ["nao_concluidas", /\bnao concluidas?\b/], ["nao_realizadas", /\bnao realizadas?\b/],
+    ["nao_iniciadas", /\b(?:ainda )?nao iniciadas?\b/], ["concluidas", /(?<!nao )\b(?:concluidas?|finalizadas?|terminadas?)\b/],
+    ["canceladas", /\bcanceladas?\b/], ["atrasadas", /\batrasadas?\b/],
+    ["andamento", /\bem andamento\b/], ["espera", /\bem espera\b/], ["pendentes", /\b(?:pendentes?|abertas?)\b/],
+  ].filter(([, expressao]) => expressao.test(pedido));
+  if (filtros.length) return filtros.length === 1 ? filtros[0][0] : "";
+  return /\btodas as atividades\b/.test(pedido) ? "todas" : "";
+}
+
 export function pedidoOrientacaoAtividades(texto, anterior) {
   const pedido = normalizar(texto).split("\n\ntexto lido da imagem:")[0];
   if (!consultaDeAtividade(pedido) || !/\batividades\b/.test(pedido) ||

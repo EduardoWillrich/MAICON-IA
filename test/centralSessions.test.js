@@ -5,6 +5,39 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+test('o Gmail aceita o token renovado da conta conectada sem emitir novo login', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'maicon-gmail-sessao-'));
+  try {
+    const code = `
+      import assert from 'node:assert/strict';
+      globalThis.fetch = async (url, options) => {
+        const endereco = new URL(url);
+        if (endereco.hostname === 'oauth2.googleapis.com') {
+          const token = endereco.searchParams.get('access_token');
+          return Response.json({ aud: token === 'app-alheio' ? 'outro-cliente' : 'cliente-teste' });
+        }
+        assert.equal(endereco.pathname, '/oauth2/v3/userinfo');
+        return Response.json({ email: options.headers.Authorization === 'Bearer conta-alheia' ? 'bia@test.invalid' : 'ana@test.invalid' });
+      };
+      const { criarSessaoAssinada } = await import('./server/sessaoAssinada.js');
+      const { adotarTokenGoogle, contaDoToken } = await import('./server/identidade.js');
+      const email = 'ana@test.invalid';
+      const sessao = criarSessaoAssinada(email, 'Ana');
+      assert.equal((await contaDoToken(sessao)).token, '');
+      assert.equal(await adotarTokenGoogle(email, 'conta-alheia'), '');
+      assert.equal(await adotarTokenGoogle(email, 'app-alheio'), '');
+      assert.equal(await adotarTokenGoogle(email, 'renovado'), 'renovado');
+      const conta = await contaDoToken(sessao);
+      assert.equal(conta.token, 'renovado');
+      assert.equal(conta.entregarSessao, '');
+    `;
+    const resultado = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+      encoding: 'utf8', env: { ...process.env, MAICON_DATA_DIR: dir, VITE_GOOGLE_CLIENT_ID: 'cliente-teste', MAICON_SESSION_SECRET: 'segredo-local-somente-para-teste-123' },
+    });
+    assert.equal(resultado.status, 0, resultado.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('revogação local impede reutilizar sessão assinada do MAICON IA',()=>{
   const dir=mkdtempSync(path.join(tmpdir(),'maicon-session-test-'));
   try {

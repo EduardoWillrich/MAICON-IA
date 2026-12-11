@@ -1,4 +1,5 @@
-﻿import { formatarValorNovo } from "./legendas";
+﻿import { useState } from "react";
+import { formatarValorNovo } from "./legendas";
 
 type Item = { nome: string; valor: number };
 type Painel = {
@@ -243,6 +244,79 @@ export function logDoTexto(texto: string): LogPainel | null {
   return { titulo: "Log recente", sub: `${sub} · ${itens[0].dia ?? ""}`.replace(/\s+·\s*$/, ""), itens };
 }
 
+const LIMITE_MUDANCAS = 4;
+
+function rotuloDoDia(dia: string) {
+  const [d, m, a] = dia.split("/").map(Number);
+  const data = new Date(a, (m || 1) - 1, d || 1);
+  if (Number.isNaN(data.getTime())) return dia;
+  const semana = data.toLocaleDateString("pt-BR", { weekday: "long" });
+  return `${semana.charAt(0).toUpperCase()}${semana.slice(1)}, ${dia.slice(0, 5)}`;
+}
+
+function ItemLog({ item, referencia }: { item: EventoLog; referencia: string }) {
+  const [todas, setTodas] = useState(false);
+  const mudancas = (item.mudancas ?? [])
+    .map((mudanca) => ({ ...mudanca, de: textoDoCampo(mudanca.campo, mudanca.de), para: textoDoCampo(mudanca.campo, mudanca.para) }))
+    .filter((mudanca) => !codigoInterno(mudanca.campo))
+    .filter((mudanca) => {
+      if (!mudanca.de && !mudanca.para) return false;
+      if (/^n[uú]mero do processo|^processo$/i.test(mudanca.campo) && referencia && (mudanca.para === referencia || mudanca.de === referencia)) return false;
+      return true;
+    });
+  const tabela = item.tabela.replace(/^(mov|cad|sys)_/i, "").replaceAll("_", " ").replace(/\bLogistica\b/g, "Logística");
+  const processo = !referencia && item.processo ? item.processo : "";
+  const visiveis = todas ? mudancas : mudancas.slice(0, LIMITE_MUDANCAS);
+  const ocultas = mudancas.length - visiveis.length;
+  return (
+    <li className="hl-item" data-tipo={item.tipo} tabIndex={item.eventos ? -1 : undefined} data-eventos-log={item.eventos?.join(" ")}>
+      <time title={item.dia}>{item.hora}</time>
+      <span className="hl-trilho" />
+      <div className="hl-card">
+        <div className="hl-quem">
+          <span className="hl-avatar" style={{ ["--h" as string]: tomDoNome(item.quem || item.tabela) }}>{iniciais(item.quem || item.tabela)}</span>
+          <span className="hl-identidade">
+            <span className="hl-autor">{item.quem || "Usuário"}</span>
+            <span className="hl-onde">
+              {tabela && <span className="hl-tabela">{tabela}</span>}
+              {processo && <span className="hl-processo">{processo}</span>}
+              {item.computador && <span className="hl-computador" title="Computador">{item.computador}</span>}
+            </span>
+          </span>
+          <span className="hl-tipo">{item.rotulo}</span>
+        </div>
+        {mudancas.length ? (
+          <ul className="hl-mudancas">
+            {visiveis.map((mudanca, posicao) => (
+              <li key={`${mudanca.campo}-${posicao}`}>
+                <span className="hl-campo">{mudanca.campo}</span>
+                <span className="hl-valores">
+                  {item.tipo === "add" ? (
+                    <span className="hl-depois">{mudanca.para || "sem valor"}</span>
+                  ) : item.tipo === "del" ? (
+                    <span className="hl-antes">{mudanca.de}</span>
+                  ) : (
+                    <>
+                      <span className={mudanca.de ? "hl-antes" : "hl-antes hl-vazio"}>{mudanca.de || "sem valor"}</span>
+                      <svg className="hl-seta" viewBox="0 0 16 16" aria-label="para"><path d="M3 8h9.5M9 4.5 12.5 8 9 11.5" /></svg>
+                      <span className={mudanca.para ? "hl-depois" : "hl-depois hl-vazio"}>{mudanca.para || "sem valor"}</span>
+                    </>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {mudancas.length > LIMITE_MUDANCAS && (
+          <button type="button" className="hl-mais" aria-expanded={todas} onClick={() => setTodas((atual) => !atual)}>
+            {todas ? "Mostrar menos" : ocultas === 1 ? "Ver mais 1 campo" : `Ver mais ${ocultas} campos`}
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
 export function LogCard({ log }: { log: LogPainel }) {
   const processos = [...new Set(log.itens.map((item) => item.processo).filter(Boolean))];
   const total = log.total ?? log.itens.length;
@@ -259,63 +333,27 @@ export function LogCard({ log }: { log: LogPainel }) {
       <div className="hl-painel">
         <header className="hl-topo">
           <div>
-            <h2>
-              <span>{titulo || "Log"}</span>
-              {ref ? <span className="hl-ref">{ref}</span> : null}
-            </h2>
+            <div className="hl-titulo">
+              <h2>
+                <span>{titulo || "Log"}</span>
+                {ref ? <span className="hl-ref">{ref}</span> : null}
+              </h2>
+              <ul className="hl-legenda" aria-label="Legenda das cores">
+                <li data-tipo="add">Inclusão</li>
+                <li data-tipo="upd">Atualização</li>
+                <li data-tipo="del">Exclusão</li>
+              </ul>
+            </div>
             {log.sub && <p className="hl-periodo">{log.sub}</p>}
           </div>
           <span className="hl-contagem">{total} {total === 1 ? "alteração" : "alterações"}</span>
         </header>
         {log.itens.length ? (
           <ol className="hl-lista">
-            {log.itens.map((item, indice) => {
-              const mudancas = (item.mudancas ?? [])
-                .map((mudanca) => ({ ...mudanca, de: textoDoCampo(mudanca.campo, mudanca.de), para: textoDoCampo(mudanca.campo, mudanca.para) }))
-                .filter((mudanca) => !codigoInterno(mudanca.campo))
-                .filter((mudanca) => {
-                  if (!mudanca.de && !mudanca.para) return false;
-                  if (/^n[uú]mero do processo|^processo$/i.test(mudanca.campo) && ref && (mudanca.para === ref || mudanca.de === ref)) return false;
-                  return true;
-                });
-              const onde = [item.tabela.replace(/^(mov|cad|sys)_/i, "").replaceAll("_", " "), !ref && item.processo, item.computador].filter(Boolean).join(" · ").replace(/\bLogistica\b/g, "Logística");
-              return (
-                <li key={`${item.hora}-${item.quem}-${indice}`} className="hl-item" tabIndex={item.eventos ? -1 : undefined}
-                  data-eventos-log={item.eventos?.join(" ")}>
-                  <time title={item.dia}>{item.hora}{variosDias && item.dia && <small>{item.dia.slice(0, 5)}</small>}</time>
-                  <span className="hl-trilho" />
-                  <div className="hl-card">
-                    <div className="hl-quem">
-                      <span className="hl-avatar" style={{ ["--h" as string]: tomDoNome(item.quem || item.tabela) }}>{iniciais(item.quem || item.tabela)}</span>
-                      <span className="hl-autor">{item.quem || "Usuário"}</span>
-                      <span className="hl-tipo">{item.rotulo}</span>
-                    </div>
-                    {onde ? <p className="hl-onde">{onde}</p> : null}
-                    {mudancas.length ? (
-                      <ul className="hl-mudancas">
-                        {mudancas.map((mudanca, posicao) => (
-                          <li key={`${mudanca.campo}-${posicao}`}>
-                            <span className="hl-campo">{mudanca.campo}</span>
-                            <span className="hl-valores">
-                              {item.tipo === "add" ? (
-                                <span className="hl-depois">{mudanca.para || "vazio"}</span>
-                              ) : item.tipo === "del" ? (
-                                <span className="hl-antes">{mudanca.de}</span>
-                              ) : (
-                                <>
-                                  <span className={mudanca.de ? "hl-antes" : "hl-antes hl-vazio"}>{mudanca.de || "vazio"}</span>
-                                  <span className="hl-seta">→</span>
-                                  <span className={mudanca.para ? "hl-depois" : "hl-depois hl-vazio"}>{mudanca.para || "vazio"}</span>
-                                </>
-                              )}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                  </div>
-                </li>
-              );
+            {log.itens.flatMap((item, indice) => {
+              const novoDia = variosDias && item.dia && item.dia !== log.itens[indice - 1]?.dia;
+              const linha = <ItemLog key={`${item.hora}-${item.quem}-${indice}`} item={item} referencia={ref ?? ""} />;
+              return novoDia ? [<li key={`dia-${item.dia}-${indice}`} className="hl-dia"><span>{rotuloDoDia(item.dia!)}</span></li>, linha] : [linha];
             })}
           </ol>
         ) : (

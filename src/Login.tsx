@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import simbolo from "./assets/maicon-symbol-white.png";
 import { fotoDoToken } from "./fotoGoogle";
 import { iniciarUsuario, gmailJaConcedido, type UsuarioGoogle } from "./sessao";
-import { pedirTokenGmail, prepararLoginGoogle } from "./tokenGmail";
+import { entrarGoogleComRenovacao, pedirTokenGmail, prepararLoginGoogle } from "./tokenGmail";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 
@@ -10,13 +10,21 @@ export function Login({ onEntrar }: { onEntrar: (usuario: UsuarioGoogle) => void
   const [erro, setErro] = useState("");
   const [pronto, setPronto] = useState(false);
   const [entrando, setEntrando] = useState(false);
+  const [oauthDuravel, setOauthDuravel] = useState(false);
 
   useEffect(() => {
     if (!CLIENT_ID) return;
     let ativo = true;
-    void prepararLoginGoogle()
-      .then(() => {
-        if (ativo) setPronto(true);
+    void Promise.all([
+      prepararLoginGoogle(),
+      fetch("/api/login/google", { signal: AbortSignal.timeout(6000) })
+        .then(async resp => resp.ok && (await resp.json()).oauthDuravel === true)
+        .catch(() => false),
+    ])
+      .then(([, duravel]) => {
+        if (!ativo) return;
+        setOauthDuravel(duravel);
+        setPronto(true);
       })
       .catch((e: unknown) => {
         if (!ativo) return;
@@ -44,6 +52,14 @@ export function Login({ onEntrar }: { onEntrar: (usuario: UsuarioGoogle) => void
     if (!CLIENT_ID || !pronto || entrando) return;
     setErro("");
     setEntrando(true);
+    if (oauthDuravel) {
+      void entrarGoogleComRenovacao().then(({ usuario, token, expiraEm }) => {
+        iniciarUsuario(usuario, token, expiraEm);
+        onEntrar(usuario);
+      }).catch((e: unknown) => setErro(e instanceof Error ? e.message : "Falha ao entrar com Google."))
+        .finally(() => setEntrando(false));
+      return;
+    }
     const pedido = pedirTokenGmail(gmailJaConcedido() ? "select_account" : "consent");
     void pedido
       .then(async (resp) => {

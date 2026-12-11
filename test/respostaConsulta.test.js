@@ -79,6 +79,33 @@ test('reconhece a tabela de desembarque mesmo com datas em formatos diferentes',
  assert.equal(semDadosRepetidos(comDivergencia, dados), comDivergencia);
 });
 
+test('resumo de faturas preserva cabeçalho e linhas da tabela seguinte', async () => {
+ const { createServer } = await import('vite');
+ const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, appType: 'custom' });
+ try {
+   const { Markdown } = await vite.ssrLoadModule('/src/ChatIa.tsx');
+   const resumo = 'Faturas de 04/12/2026\n- Quantidade: 2\n- Total: R$ 2.269,68\n- Maior valor: R$ 2.119,68';
+   const tabela = [
+     '| Fatura | Valor | Data | Processo | Cliente |',
+     '| --- | ---: | --- | --- | --- |',
+     '| 097049/26 | R$ 2.119,68 | 04/12/2026 | EM2947-26 | CLIENTE A |',
+     '| 097051/26 | R$ 150,00 | 04/12/2026 | IM5501-26 | CLIENTE B |',
+   ].join('\n');
+   for (const separador of ['\n', '\n\n', '\n\nConfira o período.\n\n']) {
+     const texto = `${resumo}${separador}${tabela}\n\nConfira os valores.`;
+     const html = renderToStaticMarkup(React.createElement(Markdown, { texto }));
+     assert.match(html, /<th>Fatura<\/th>/);
+     assert.match(html, /<td>097049\/26<\/td>/);
+     assert.match(html, /<td>097051\/26<\/td>/);
+     assert.match(html, /Maior valor/);
+     assert.match(html, /Confira os valores/);
+     assert.doesNotMatch(html, /\| Fatura \||\| ---/);
+   }
+ } finally {
+   await vite.close();
+ }
+});
+
 test('5000 resultados começam com 10 linhas sem perder colunas ou confundir zero e vazio',async()=>{
  let fonte=await readFile(new URL('../src/ResultadosConsulta.tsx',import.meta.url),'utf8');
  fonte=fonte.replace('"./datas"',JSON.stringify(new URL('../src/datas.ts',import.meta.url).href)).replace('"./respostaConsulta"',JSON.stringify(new URL('../src/respostaConsulta.ts',import.meta.url).href));

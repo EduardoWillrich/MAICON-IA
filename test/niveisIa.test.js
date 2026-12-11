@@ -3,7 +3,27 @@ import assert from "node:assert/strict";
 import {perfilDaEquipe} from "../server/equipeTarefa.js";
 import {perfilDaConta} from "../server/setor.js";
 import {limitarProcessos} from "../server/acessoProcessos.js";
-import {acessoEfetivoIa, capacidadesNoEscopo, permissaoDaFerramenta, permissaoDaRotaIa, podeEditarModelosPdf, podeVerCerebroIa} from "../server/niveisIa.js";
+import {acessoEfetivoIa, capacidadesNoEscopo, permissaoDaFerramenta, permissaoDaRotaIa, podeEditarModelosPdf, podeVerCerebroIa, rotaForaDoChatDaQualidade} from "../server/niveisIa.js";
+import {acoesDaInteligencia} from "../server/acessoInteligencia.js";
+
+test("Qualidade mantém o chat de procedimentos com setor manual ou detectado", () => {
+  const base = { papel: "usuario", nivelIa: "analise", verPessoal: true, ajustesInteligencia: { mapa: true } };
+  for (const acesso of [
+    acessoEfetivoIa({ ...base, setorManual: "qualidade" }),
+    capacidadesNoEscopo(acessoEfetivoIa(base), false, "qualidade"),
+  ]) {
+    assert.equal(acesso.verChat, true);
+    assert.equal(permissaoDaRotaIa(acesso, "/procedimentos", "POST"), true);
+    assert.equal(permissaoDaRotaIa(acesso, "/inicio", "GET"), false);
+    assert.equal(acesso.verPessoal, false);
+    assert.equal(acesso.fazerRelatorio, false);
+    assert.deepEqual(acoesDaInteligencia(acesso, "qualidade"), []);
+  }
+  assert.equal(rotaForaDoChatDaQualidade("/inicio/resumo"), true);
+  assert.equal(rotaForaDoChatDaQualidade("/procedimentos"), false);
+  assert.equal(capacidadesNoEscopo(acessoEfetivoIa({ ...base, papel: "admin" }), false, "qualidade").verPendencias, true);
+  assert.equal(acessoEfetivoIa({ ...base, nivelIa: "bloqueado", setorManual: "qualidade" }).verChat, false);
+});
 
 test("Equipes de tarefas reais definem o setor e a modalidade do cadastro autenticado",async()=>{
   const pool={request(){
@@ -62,6 +82,20 @@ test("o editor PDF usa a visão TI de administradores e o setor confirmado das d
   assert.equal(podeEditarModelosPdf(analise, { visao: "ti", setorCadastro: "operacional" }), false);
   assert.equal(podeEditarModelosPdf(analise, { visao: "ti", setorCadastro: "ti" }), true);
   assert.equal(podeEditarModelosPdf(consulta, { visao: "ti", setorCadastro: "ti" }), false);
+});
+
+test("a permissão do Maicon Pessoal se aplica às rotas pessoais e preserva o chat comum", () => {
+  for (const papel of ["usuario", "admin"]) {
+    const acesso = acessoEfetivoIa({ papel, nivelIa: "consulta", verPessoal: false });
+    assert.equal(permissaoDaRotaIa(acesso, "/chat", "POST"), true);
+    for (const rota of ["/pessoal", "/pessoal/lembretes", "/pessoal/emails", "/pessoal/gmail/regra"]) {
+      assert.equal(permissaoDaRotaIa(acesso, rota, "POST"), false);
+      assert.equal(permissaoDaRotaIa({ ...acesso, verPessoal: true }, rota, "POST"), true);
+    }
+  }
+  assert.equal(acessoEfetivoIa({ papel: "usuario", verChat: false, verPessoal: true }).verPessoal, false);
+  assert.equal(acessoEfetivoIa({ papel: "usuario", nivelIa: "bloqueado", verPessoal: true }).verPessoal, false);
+  assert.equal(acessoEfetivoIa({ papel: "admin", adminFixo: true, verPessoal: false }).verPessoal, true);
 });
 
 test("o Cérebro da IA usa a visão TI do admin e o setor cadastrado das demais contas", () => {

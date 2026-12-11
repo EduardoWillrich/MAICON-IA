@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { CabecalhoResposta } from "./RespostaTexto";
-import { lerTokenGmail } from "./sessao";
+import { lerTokenGmailValido } from "./sessao";
 import { MapaEmbarque, type MapaEmbarqueDados } from "./MapaEmbarque";
 import { MapaCarteira } from "./MapaCarteira";
 import { AnexoInteligencia, type EvidenciaDocumental } from "./AnexoInteligencia";
 import { consultaInteligencia } from "./consultaInteligencia";
+import { AcoesCotacaoMaritima } from "./CotacaoMaritima";
+import type { ArmadorParaCotacao, PedidoCotacaoMaritima, RotaMaritima } from "./modeloCotacaoMaritima";
 import { GraficoInteligencia } from "./GraficoInteligencia";
 import { graficosDoResultado, type ResultadoGrafico } from "./graficosInteligencia";
 import "./estilos/inteligencia.css";
@@ -12,7 +14,9 @@ import "./estilos/inteligencia.css";
 type Celula = string | number | boolean | null;
 type Tabela = {titulo:string;linhas:Record<string,Celula>[];limite?:number};
 type Fonte = {id:string;tipo:string;titulo:string;trecho:string;data?:string;pagina?:number;arquivo?:number;url?:string};
-type Resultado = {titulo?:string;resposta?:string;nota?:string;linhas?:Tabela["linhas"];limite?:number;tabelas?:Tabela[];fontes?:Fonte[];periodo?:{de:string;ate:string};evidencias?:Record<string,EvidenciaDocumental[]>};
+type CampoPorto = "origem" | "destino";
+type Porto = {valor:string;rotulo:string};
+type Resultado = {titulo?:string;resposta?:string;nota?:string;linhas?:Tabela["linhas"];limite?:number;tabelas?:Tabela[];fontes?:Fonte[];periodo?:{de:string;ate:string};evidencias?:Record<string,EvidenciaDocumental[]>;portos?:Record<CampoPorto,Porto[]>;rota?:RotaMaritima;destinatarios?:string[];armadores?:ArmadorParaCotacao[]};
 
 const ferramentas = [
   {id:"fontes",nome:"Busca com fontes",dica:"Pesquise mensagens, propostas e anexos.",processo:true},
@@ -23,6 +27,7 @@ const ferramentas = [
   {id:"itens_carga",nome:"Itens da carga",dica:"Confira volumes, cubagem e pesos das embalagens.",processo:true},
   {id:"gargalos",nome:"Análise de gargalos",dica:"Identifique etapas lentas ou vencidas.",processo:false},
   {id:"transportadoras",nome:"Ranking de transportadoras",dica:"Compare pontualidade em rotas equivalentes.",processo:false},
+  {id:"armadores_rota",nome:"Armadores por rota",dica:"Consulte o histórico marítimo e os contatos de cotação do HeadCargo.",processo:false},
   {id:"plantao",nome:"Passagem de plantão",dica:"Reúna pendências, prazos e responsáveis.",processo:false},
   {id:"relatorio",nome:"Relatórios por pergunta",dica:"Peça uma análise de atrasos ou pontualidade.",processo:false},
 ] as const;
@@ -84,7 +89,7 @@ const moedasDasTaxas = new Map(gruposTaxas.flatMap(({colunas:[moeda,...valores]}
   valores.map(({chave})=>[chave,moeda.chave] as const)
 ));
 
-function TabelaInteligencia({tabela,evidencias,abrir}:{tabela:Tabela;evidencias?:Resultado["evidencias"];abrir?:(arquivo:EvidenciaDocumental)=>void}) {
+function TabelaInteligencia({tabela,evidencias,abrir,cotar}:{tabela:Tabela;evidencias?:Resultado["evidencias"];abrir?:(arquivo:EvidenciaDocumental)=>void;cotar?:(indice:number)=>void}) {
   const titulo=useId();
   const tituloAmpliado=`${titulo}-ampliado`;
   const dialogo=useRef<HTMLDialogElement>(null);
@@ -146,7 +151,7 @@ function TabelaInteligencia({tabela,evidencias,abrir}:{tabela:Tabela;evidencias?
           {colunas.slice(-2).map(coluna=>cabecalho(coluna,2))}
         </tr>
         <tr>{colunas.slice(1,-2).map(coluna=>cabecalho(coluna))}</tr>
-      </>:<tr>{colunas.map(coluna=>cabecalho(coluna))}</tr>}</thead>
+      </>:<tr>{colunas.map(coluna=>cabecalho(coluna))}{cotar&&<th scope="col">Cotação</th>}</tr>}</thead>
       <tbody>{tabela.linhas.map((linha,i)=><tr key={i}>{colunas.map(({chave,tipo,colunaMoeda})=>{
         const valor=linha[chave];
         if(taxas&&chave==="Taxa")return <th scope="row" key={chave} className="ma-int-coluna-fixa">
@@ -162,7 +167,8 @@ function TabelaInteligencia({tabela,evidencias,abrir}:{tabela:Tabela;evidencias?
           </ul>:<span className="ma-int-tabela-valor" data-vazio={valor==null||valor===""}
             data-destaque={destaque}>{formatar(valor,colunaMoeda?linha[colunaMoeda]:undefined)}</span>}
         </td>;
-      })}</tr>)}</tbody>
+      })}{cotar&&<td><button type="button" className="ma-int-cotar" aria-label={`Cotar com ${linha.Armador}`}
+        onClick={()=>{dialogo.current?.close();cotar(i);}}>Cotar</button></td>}</tr>)}</tbody>
     </table></div>:<p className="ma-int-tabela-nota">Nenhum registro encontrado com os dados informados.</p>}
     {tabela.limite!==undefined&&tabela.linhas.length>=tabela.limite&&<p className="ma-int-tabela-nota">Resultado limitado a {tabela.limite} registros. Refine os filtros para consultar outros registros.</p>}
   </>;
@@ -198,6 +204,7 @@ const iconesFerramentas: Record<FerramentaId, string> = {
   itens_carga: "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3ZM4 7.5l8 4.5 8-4.5M12 12v9m-4-15.75 8 4.5",
   gargalos: "M4 5h16l-6 8v5l-4 2v-7L4 5Z",
   transportadoras: "M4 20h16M6 20v-6h4v6m0 0V5h4v15m0 0V10h4v10",
+  armadores_rota: "M3 17l3 3h12l3-3-2-5H5l-2 5Zm4-5V8h10v4m-5-4V4m-3 2h6M3 17h18",
   plantao: "M4 8h15m-3-3 3 3-3 3m4 5H5m3-3-3 3 3 3",
   relatorio: "M14 3H6v18h12V7l-4-4Zm0 0v5h4m-9 4h6m-6 4h4",
 };
@@ -301,6 +308,7 @@ const exemplos: Record<Ferramenta["id"],string> = {
   itens_carga:"Ex.: Confira volumes e medidas do IM5944-26",
   gargalos:"Ex.: Quais etapas mais demoraram neste trimestre?",
   transportadoras:"Ex.: Como foi a pontualidade no marítimo nos últimos 30 dias?",
+  armadores_rota:"Informe a origem e o destino",
   plantao:"Ex.: Prepare a passagem da carteira dos últimos 30 dias",
   relatorio:"Ex.: Quais clientes tiveram mais atrasos marítimos no trimestre?",
 };
@@ -352,7 +360,7 @@ function AcoesPdf({acoes}:{acoes?:AcoesDocumentos}) {
   </>;
 }
 
-export function PainelInteligencia({visivel,acoes,documentos}:{visivel:boolean;acoes:readonly string[];documentos?:AcoesDocumentos}) {
+export function PainelInteligencia({visivel,acoes,documentos,aoCotar}:{visivel:boolean;acoes:readonly string[];documentos?:AcoesDocumentos;aoCotar?:(pedido:PedidoCotacaoMaritima)=>void}) {
   const disponiveis=ferramentas.flatMap(ferramenta=>{
     const permitidas=(consultas[ferramenta.id]??[ferramenta]).filter(opcao=>acoes.includes(opcao.id));
     if (!permitidas.length) return [];
@@ -368,11 +376,11 @@ export function PainelInteligencia({visivel,acoes,documentos}:{visivel:boolean;a
       <ul className="chat-abertura-opcoes ma-int-grade"><AcoesPdf acoes={documentos}/></ul>
     </div></div>
   </section> : null;
-  return <PainelComFerramentas visivel={visivel} disponiveis={disponiveis} documentos={documentos}/>;
+  return <PainelComFerramentas visivel={visivel} disponiveis={disponiveis} documentos={documentos} aoCotar={aoCotar}/>;
 }
 
 type FerramentaDisponivel=Ferramenta & {permitidas:Consulta[]};
-function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;disponiveis:readonly FerramentaDisponivel[];documentos?:AcoesDocumentos}) {
+function PainelComFerramentas({visivel,disponiveis,documentos,aoCotar}:{visivel:boolean;disponiveis:readonly FerramentaDisponivel[];documentos?:AcoesDocumentos;aoCotar?:(pedido:PedidoCotacaoMaritima)=>void}) {
   const idFerramentas=useId();
   const idOpcoesConsulta=useId();
   const query=new URLSearchParams(window.location.search);
@@ -388,8 +396,15 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
   const [gmail,setGmail]=useState(false);
   const [periodoOperacional,setPeriodoOperacional]=useState(periodoAtual);
   const [periodoColetas,setPeriodoColetas]=useState(periodoJanelas);
-  const periodo=consulta.id==="janelas" ? periodoColetas : periodoOperacional;
-  const setPeriodo=consulta.id==="janelas" ? setPeriodoColetas : setPeriodoOperacional;
+  const [periodoArmadores,setPeriodoArmadores]=useState(()=>{
+    const ate=query.get("ate") || periodoAtual().ate;
+    const fim=Date.parse(ate);
+    return {de:query.get("de") || (Number.isFinite(fim) ? new Date(fim-364*86400000).toISOString().slice(0,10) : ""),ate};
+  });
+  const [portos,setPortos]=useState({origem:query.get("origem") ?? "",destino:query.get("destino") ?? ""});
+  const porRota=consulta.id==="armadores_rota";
+  const periodo=porRota ? periodoArmadores : consulta.id==="janelas" ? periodoColetas : periodoOperacional;
+  const setPeriodo=porRota ? setPeriodoArmadores : consulta.id==="janelas" ? setPeriodoColetas : setPeriodoOperacional;
   const [modalidade,setModalidade]=useState("");
   const [filtro,setFiltro]=useState("");
   const [opcoesRecolhidas,setOpcoesRecolhidas]=useState(false);
@@ -434,9 +449,11 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
 
   async function consultar(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const pedido=texto.trim();
+    const origem=portos.origem.trim(), destino=portos.destino.trim();
+    if (porRota && (!origem || !destino)) return;
+    const pedido=porRota ? `${origem} → ${destino}` : texto.trim();
     if (!pedido||atual.current) return;
-    const encontrado=pedido.match(/\b([A-Za-z]{1,4}\d{2,6}-\d{2})(\s+teste)?\b/i);
+    const encontrado=porRota ? null : pedido.match(/\b([A-Za-z]{1,4}\d{2,6}-\d{2})(\s+teste)?\b/i);
     const processo=encontrado ? encontrado[1].toUpperCase()+(encontrado[2]?" teste":"") : consulta.processo ? numero : "";
     if(encontrado)setNumero(processo);
     const turno:Turno={id:++sequencia.current,pedido,ferramenta:consulta,processo};
@@ -467,8 +484,8 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
     setOcupado(true);
     try {
       const porProcesso=consulta.id==="devolucoes"||consulta.id==="janelas";
-      const params=consulta.processo
-        ? {numero:processo,termo:termoBusca,dias,gmailToken:gmail&&ativo.id==="fontes"?lerTokenGmail():undefined}
+      const params=porRota ? {...periodo,origem,destino} : consulta.processo
+        ? {numero:processo,termo:termoBusca,dias,...(gmail&&ativo.id==="fontes" ? {incluirGmail:true,gmailToken:lerTokenGmailValido()} : {})}
         : {...periodo,modalidade,filtro,pergunta:pedido,...(porProcesso?{numero:processo||undefined,dias}:{})};
       const dados=await consultaInteligencia<Resultado|MapaEmbarqueDados>({acao:consulta.id,...params},{sinal:ac.signal});
       if(ac.signal.aborted)return;
@@ -480,7 +497,7 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
     } catch(err) {
       if(!ac.signal.aborted){
         completar({falha:true,mensagem:err instanceof Error?err.message:"Falha na consulta."});
-        setTexto(atual=>atual.trim()?atual:consulta.id==="fontes"&&!termo&&termoBusca?`${processo} ${termoBusca}`:pedido);
+        if (!porRota) setTexto(atual=>atual.trim()?atual:consulta.id==="fontes"&&!termo&&termoBusca?`${processo} ${termoBusca}`:pedido);
       }
     } finally {
       if(atual.current===ac){atual.current=null;setOcupado(false);}
@@ -500,7 +517,7 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
 
   if(carteira)return <section className="ma-int-chat" hidden={!visivel} aria-label="Inteligência">
     <div className="chat-mensagens ma-int-mensagens"><div className="chat-coluna">
-      <MapaCarteira aoVoltar={()=>setCarteira(false)}/>
+      <MapaCarteira aoVoltar={()=>setCarteira(false)} aoCotar={aoCotar}/>
     </div></div>
   </section>;
 
@@ -527,6 +544,12 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
         {turnos.map(turno=>{
           const r=turno.resultado;
           const pendente=!(r||turno.mapa||turno.mensagem);
+          const rota=r?.rota;
+          const armadores=r?.armadores;
+          const cotar=aoCotar&&rota&&armadores?.length ? (indice:number)=>{
+            const armador=armadores[indice];
+            if(armador)aoCotar({rota,armador});
+          } : undefined;
           return <div key={turno.id} className="ma-int-turno">
             <div className="chat-linha usuario"><div className="chat-msg chat-user">{turno.pedido}</div></div>
             <div className="chat-linha" ref={turno.id===turnos.at(-1)?.id?ultimaResposta:undefined}><div className={`chat-msg chat-assistant${pendente||turno.mensagem?"":" ma-int-resposta"}`}>
@@ -535,7 +558,7 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
               {turno.mensagem&&<p role={turno.falha?"alert":undefined}>{turno.mensagem}</p>}
               {turno.mapa&&<>
                 <h3>Mapa da carga · {turno.mapa.processo}</h3>
-                <MapaEmbarque dados={turno.mapa}/>
+                <MapaEmbarque dados={turno.mapa} aoCotar={aoCotar}/>
                 {/^[IE]M/i.test(turno.mapa.processo)&&disponiveis.some(f=>f.permitidas.some(c=>c.id==="devolucoes"))&&<div className="ma-int-consultas">
                   <button type="button" onClick={()=>{
                     const mapa=disponiveis.find(f=>f.id==="mapa");
@@ -553,8 +576,17 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
                 {r.resposta&&<p>{r.resposta}</p>}
                 {!r.resposta&&r.nota&&<p>{r.nota}</p>}
                 {r.periodo&&<p>Período consultado: {r.periodo.de.split("-").reverse().join("/")} a {r.periodo.ate.split("-").reverse().join("/")}</p>}
+                {(["origem","destino"] as const).map(campo=>{
+                  const candidatos=r.portos?.[campo] ?? [];
+                  return candidatos.length>1&&<div key={campo}>
+                    <h4>Porto de {campo}</h4>
+                    <div className="ma-int-consultas">{candidatos.map((porto,indice)=><button type="button" key={`${porto.rotulo}-${indice}`}
+                      disabled={!porRota||ocupado} onClick={()=>setPortos(valor=>({...valor,[campo]:porto.valor}))}>{porto.rotulo}</button>)}</div>
+                  </div>;
+                })}
+                {!cotar&&r.destinatarios&&<AcoesCotacaoMaritima destinatarios={r.destinatarios} rota={r.rota}/>}
                 {turno.grafico&&<GraficoInteligencia dados={turno.grafico}/>}
-                {r.linhas&&<TabelaInteligencia tabela={{titulo:"Resultados",linhas:r.linhas,limite:r.limite}}
+                {r.linhas&&<TabelaInteligencia tabela={{titulo:"Resultados",linhas:r.linhas,limite:r.limite}} cotar={cotar}
                   evidencias={r.evidencias} abrir={arquivo=>setVisualizacao({arquivo,processo:turno.processo})}/>}
                 {r.tabelas?.map(t=><TabelaInteligencia key={t.titulo} tabela={t}/>)}
                 {r.fontes&&(r.fontes.length?<div className="ma-int-fontes">{r.fontes.map(f=>
@@ -592,11 +624,11 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
             <div className="ma-int-filtros">
               <label>{consulta.id==="devolucoes"?"Abertura a partir de":consulta.id==="janelas"?"Etapas a partir de":"De"}<input type="date" required value={periodo.de} onChange={e=>setPeriodo(v=>({...v,de:e.target.value}))}/></label>
               <label>Até<input type="date" required value={periodo.ate} onChange={e=>setPeriodo(v=>({...v,ate:e.target.value}))}/></label>
-              <label>Modalidade<select value={modalidade} onChange={e=>setModalidade(e.target.value)}>
+              {!porRota&&<><label>Modalidade<select value={modalidade} onChange={e=>setModalidade(e.target.value)}>
                 <option value="">Todas</option>{[["IM","Marítimo importação"],["EM","Marítimo exportação"],["IA","Aéreo importação"],["EA","Aéreo exportação"],["IT","Terrestre importação"],["ET","Terrestre exportação"]].map(([k,v])=><option key={k} value={k}>{v}</option>)}
               </select></label>
               <label>Pesquisar<input type="search" maxLength={120} value={filtro} onChange={e=>setFiltro(e.target.value)}
-                placeholder={consulta.id==="devolucoes"?"Cliente, processo ou contêiner":consulta.id==="janelas"?"Cliente, processo ou local":ativo.id==="gargalos"?"Atividade":ativo.id==="transportadoras"?"Rota ou transportadora":"Cliente ou processo"}/></label>
+                placeholder={consulta.id==="devolucoes"?"Cliente, processo ou contêiner":consulta.id==="janelas"?"Cliente, processo ou local":ativo.id==="gargalos"?"Atividade":ativo.id==="transportadoras"?"Rota ou transportadora":"Cliente ou processo"}/></label></>}
             </div>
           </details>}
         </div>
@@ -615,7 +647,13 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
             <path d={opcoesRecolhidas?"m8 14 4 4 4-4":"m8 18 4-4 4 4"} strokeLinecap="round" strokeLinejoin="round"/>
           </svg>
         </button>
-        <div className="chat-caixa ma-int-caixa">
+        {porRota ? <div className="ma-int-rota-form">
+          <label>Porto de origem<input type="search" required minLength={2} maxLength={120} placeholder="Nome ou código" value={portos.origem}
+            onChange={e=>setPortos(valor=>({...valor,origem:e.target.value}))}/></label>
+          <label>Porto de destino<input type="search" required minLength={2} maxLength={120} placeholder="Nome ou código" value={portos.destino}
+            onChange={e=>setPortos(valor=>({...valor,destino:e.target.value}))}/></label>
+          <button type="submit" className="chat-acao" disabled={ocupado||portos.origem.trim().length<2||portos.destino.trim().length<2}>Buscar armadores</button>
+        </div> : <div className="chat-caixa ma-int-caixa">
           <textarea ref={entrada} aria-label="Pedido de inteligência" rows={1} value={texto} maxLength={300}
             placeholder={consulta.id===ativo.id ? exemplos[ativo.id] : perguntaSugerida(consulta.id,numero)} onChange={e=>setTexto(e.target.value)} onKeyDown={e=>{
               if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){
@@ -626,7 +664,7 @@ function PainelComFerramentas({visivel,disponiveis,documentos}:{visivel:boolean;
           <button type="submit" className="chat-enviar" disabled={ocupado||!texto.trim()} aria-label="Enviar pedido">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" strokeLinecap="round" strokeLinejoin="round"/></svg>
           </button>
-        </div>
+        </div>}
         </div>
       </div>
     </form>

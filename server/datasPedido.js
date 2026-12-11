@@ -123,7 +123,7 @@ function intervaloMes(ano, mes, fimAtual) {
   return { inicio, fim: fimAtual && fimAtual < fimCheio ? fimAtual : fimCheio };
 }
 
-function periodoDoTexto(texto, calendario) {
+export function periodoDoTexto(texto, calendario) {
   const hoje = isoDe(calendario.hoje);
   const fim = diaSeguinte(hoje);
   const [anoHoje, mesHoje] = hoje.split("-").map(Number);

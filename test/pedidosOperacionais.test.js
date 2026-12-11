@@ -19,6 +19,44 @@ test("reconhece os cinco fluxos e retoma o processo informado na conversa",()=>{
   assert.equal(pedido("Qual a previsão de chegada do IM6631-26?"),null);
 });
 
+test("a origem do acompanhamento retoma o processo mostrado e pode pedir desambiguação", async () => {
+  const conversa = [
+    { role: "user", content: "Mostre os acompanhamentos." },
+    { role: "assistant", content: "**Processo IM7028-26**\n\nConfirmação do embarque." },
+    { role: "user", content: "qual atividade gerou esse acompanhamento?" },
+  ];
+  const origem = pedidoOperacional(conversa);
+  assert.equal(origem.modo, "origemAcompanhamento");
+  assert.equal(origem.numero, "IM7028-26");
+  assert.equal(pedido("Quais são as atividades pendentes e os acompanhamentos?"), null);
+  const retomado = pedidoOperacional([...conversa,
+    { role: "assistant", content: "Qual acompanhamento no processo IM7028-26?" },
+    { role: "user", content: "10/12/2026" },
+  ]);
+  assert.equal(retomado.numero, "IM7028-26");
+  assert.equal(retomado.data, "10/12/2026");
+  assert.equal(pedido("Qual atividade gerou esse acompanhamento?", "IM7028-26", "10/12/2026").modo, "origemAcompanhamento");
+
+  async function consultar(temVinculo, notas) {
+    const pool = { request() { const params = {}; return {
+      input(k, _tipo, v) { params[k] = v; return this; },
+      async query(sql) {
+        exigirSomenteLeitura(sql);
+        if (params.numero) return { recordset: [{ IdProjeto_Atividade: 33, Numero_Processo: params.numero }] };
+        if (sql.includes("COL_LENGTH")) return { recordset: [{ TemAtividade: temVinculo ? 4 : null }] };
+        assert.equal(params.projeto, 33);
+        assert.equal(params.data, "10/12/2026");
+        assert.equal(sql.includes("Ati.IdAtividade = A.IdAtividade"), temVinculo);
+        return { recordset: notas };
+      },
+    }; } };
+    return textoOperacional(await consultarInteligencia(pool, retomado, { admin: true }));
+  }
+  assert.match(await consultar(true, [{ Titulo: "Aviso", Codigo: "0018", Atividade: "CONFIRMAR EMBARQUE" }]), /0018 · CONFIRMAR EMBARQUE/);
+  assert.match(await consultar(false, [{ Titulo: "Aviso" }]), /não registra um vínculo/);
+  assert.match(await consultar(false, [{ Titulo: "A" }, { Titulo: "B" }]), /mais de um acompanhamento/);
+});
+
 test("draft compara o PDF do próprio processo e localiza a evidência na página",async()=>{
   const doc=await PDFDocument.create();
   const pagina=doc.addPage();

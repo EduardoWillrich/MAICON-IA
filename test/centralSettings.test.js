@@ -18,8 +18,13 @@ test('configuração central usa permissões nativas, protege admin fixo e ocult
       const person=snapshot.permissions.users.find(u=>u.email==='pessoa@test.invalid');
       assert.equal(person.values.modalidadeManual,'IM');
       assert.equal(person.values.escopoProcessos,'vinculados');
+      assert.equal(person.values.verPessoal,true);
+      adapter.apply({type:'permissions.upsert',email:'pessoa@test.invalid',values:{nivelIa:'consulta',verPessoal:false}},'pessoal');
+      assert.equal(permissaoDe('pessoa@test.invalid').verChat,true);
+      assert.equal(permissaoDe('pessoa@test.invalid').verPessoal,false);
+      assert.equal(adapter.snapshot('test-signing-key').permissions.users.find(u=>u.email==='pessoa@test.invalid').values.verPessoal,false);
       assert.throws(()=>adapter.apply({type:'permissions.upsert',email:'fixed@test.invalid',values:{papel:'usuario'}},'two'));
-      adapter.apply({type:'provider-key.create',owner:'pessoa@test.invalid',provider:'openrouter',label:'Teste',secret:'NATIVE_SECRET_NEVER_EXPORT'},'three');
+      adapter.apply({type:'provider-key.create',owner:'pessoa@test.invalid',provider:'openai',label:'Teste',secret:'NATIVE_SECRET_NEVER_EXPORT'},'three');
       snapshot=adapter.snapshot('test-signing-key');
       assert.equal(snapshot.provider_keys.length,1);
       assert.ok(!JSON.stringify(snapshot).includes('NATIVE_SECRET_NEVER_EXPORT'));

@@ -82,9 +82,19 @@ try {
 if (!db.prepare("PRAGMA table_info(favoritos)").all().some((coluna) => coluna.name === "campos_log")) {
   db.exec("ALTER TABLE favoritos ADD COLUMN campos_log TEXT NOT NULL DEFAULT '{}'");
 }
+if (!db.prepare("PRAGMA table_info(favoritos)").all().some((coluna) => coluna.name === "ultimo_acompanhamento")) {
+  db.exec("ALTER TABLE favoritos ADD COLUMN ultimo_acompanhamento INTEGER");
+}
 
 const cacheAprendizado = new Map();
 const VALIDADE_CACHE = 5 * 60 * 1000;
+const LEITURAS_APRENDIDAS = new Set([
+  "atividades_pendentes", "comissao_periodo", "documental_ce", "divergencias_viagem", "email_atividade", "executar_sql",
+  "explicar_campo_livre", "explicar_itens_carga", "ficha_processo", "fila_setor", "gatilhos_atividade",
+  "meu_dia", "modelo_followup", "monitores_campo", "painel_financeiro", "pendencias", "prazos",
+  "processos_abertos", "processos_abertos_cliente", "processos_parados", "projeto_tarefas", "proposta_processo",
+  "propostas_periodo", "resumo_processo", "rota_processo", "taxas_processo",
+]);
 
 export function limparCacheAprendizado() {
   cacheAprendizado.clear();
@@ -152,10 +162,30 @@ export function esquecerUsuario(email, termo) {
   return { preferencias: listarPreferencias(email) };
 }
 
-const CORRECAO = /n[aã]o era|tabela errada|errado|n[aã]o [eé] essa|o correto [eé]|use a |cliente [eé] o|era o consignat|era o embarcador/i;
+const CORRECAO = /^(?:na verdade[, ]+|corrigindo\b|(?:eu )?(?:quis dizer|pedi)\b|(?:o |a )?corret[oa] [eé]\b|n[aã]o (?:era\b|[eé] ess[aeo]\b)|(?:est[aá] )?errad[oa]\b|tabela errada\b|era o (?:consignat|embarcador))/i;
 
 export function pareceCorrecao(texto) {
-  return CORRECAO.test(String(texto ?? ""));
+  return CORRECAO.test(String(texto ?? "").trim());
+}
+
+export function pedidoCorrigidoDaConversa(mensagens) {
+  const lista = Array.isArray(mensagens) ? mensagens : [];
+  let indice = lista.findLastIndex(item => item?.role === "user");
+  if (!pareceCorrecao(lista[indice]?.content)) return "";
+  let respondeu = false;
+  while (--indice >= 0) {
+    const item = lista[indice];
+    if (item?.role === "assistant" && String(item.content ?? "").trim()) respondeu = true;
+    if (item?.role !== "user") continue;
+    if (!respondeu) return "";
+    if (!pareceCorrecao(item.content)) return String(item.content ?? "");
+    respondeu = false;
+  }
+  return "";
+}
+
+function areaAprendizado(visao) {
+  return visao === "tudo" ? "admin" : String(visao || "geral");
 }
 
 export function registrarCorrecao(email, pergunta, correcao, visao = "") {
@@ -163,13 +193,12 @@ export function registrarCorrecao(email, pergunta, correcao, visao = "") {
   const pedido = String(pergunta ?? "").trim().slice(0, 240);
   const texto = String(correcao ?? "").trim().slice(0, 400);
   if (!dono || !pedido || !texto) return;
-  db.prepare(`INSERT INTO correcoes (email, visao, pergunta, correcao, criado) VALUES (?, ?, ?, ?, ?)`).run(
-    dono,
-    String(visao || ""),
-    pedido,
-    texto,
-    agora(),
-  );
+  const area = visao ? areaAprendizado(visao) : "";
+  db.prepare(`INSERT INTO correcoes (email, visao, pergunta, correcao, criado)
+    SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
+      SELECT 1 FROM correcoes WHERE id = (SELECT MAX(id) FROM correcoes WHERE email = ? AND visao = ? AND pergunta = ?)
+        AND correcao = ?
+    )`).run(dono, area, pedido, texto, agora(), dono, area, pedido, texto);
 }
 
 export function correcoesRecentes(email) {
@@ -270,11 +299,12 @@ function encaixam(receita, pergunta) {
 export function guardarReceitaServidor(email, visao, pergunta, ferramentasBrutas) {
   const chave = chavePergunta(pergunta);
   const lista = comMarcadores(
-    semProcessoForaDaPergunta((Array.isArray(ferramentasBrutas) ? ferramentasBrutas : []).slice(0, 8), pergunta),
+    semProcessoForaDaPergunta((Array.isArray(ferramentasBrutas) ? ferramentasBrutas : [])
+      .filter(item => LEITURAS_APRENDIDAS.has(item?.nome)).slice(0, 8), pergunta),
     pergunta,
   );
   if (!chave || !lista.length) return;
-  const area = String(visao || "geral");
+  const area = areaAprendizado(visao);
   const json = JSON.stringify(lista);
   db.prepare(
     `INSERT INTO receitas (visao, chave, email, ferramentas, vezes, atualizado)
@@ -303,32 +333,14 @@ function lerReceita(linha, pergunta) {
 export function receitaServidor(email, visao, pergunta) {
   const chave = chavePergunta(pergunta);
   if (!chave) return null;
-  const area = String(visao || "geral");
+  const area = areaAprendizado(visao);
   const exata = db
-    .prepare(`SELECT ferramentas, vezes FROM receitas WHERE visao = ? AND chave = ? AND vezes >= 1`)
-    .get(area, chave);
-  const achada = exata ?? receitaParecida(area, chave);
-  const lista = lerReceita(achada, pergunta);
+    .prepare(`SELECT ferramentas, vezes FROM receitas WHERE visao = ? AND chave = ? AND email = ? AND vezes >= 1`)
+    .get(area, chave, emailDe(email));
+  const lista = lerReceita(exata, pergunta)?.filter(item => LEITURAS_APRENDIDAS.has(item?.nome)) ?? null;
   const pedeFicha = /\bresumo\b/i.test(String(pergunta ?? "")) || (/\bresum(?:a|e|ir)\b/i.test(String(pergunta ?? "")) && /\bprocesso\b/i.test(String(pergunta ?? "")));
   if (Array.isArray(lista) && lista.some((item) => item?.nome === "resumo_processo") && !pedeFicha) return null;
   return lista;
-}
-
-function receitaParecida(area, chave) {
-  const candidatas = db
-    .prepare(`SELECT chave, ferramentas, vezes FROM receitas WHERE visao = ? AND vezes >= 1 ORDER BY vezes DESC LIMIT 300`)
-    .all(area);
-  let melhor = null;
-  let nota = 0.55;
-  for (const item of candidatas) {
-    if (!encaixam(item.chave, chave)) continue;
-    const valor = parecido(chave, item.chave);
-    if (valor >= nota) {
-      melhor = item;
-      nota = valor;
-    }
-  }
-  return melhor;
 }
 
 export function registrarAvaliacao(email, { visao, pergunta, resposta, nota, comentario }) {
@@ -339,15 +351,15 @@ export function registrarAvaliacao(email, { visao, pergunta, resposta, nota, com
   const texto = String(comentario ?? "").trim().slice(0, 400);
   db.prepare(
     `INSERT INTO avaliacoes (email, visao, pergunta, resposta, nota, comentario, criado) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(dono, String(visao || "geral"), pedido, String(resposta ?? "").slice(0, 600), valor, texto, agora());
+  ).run(dono, areaAprendizado(visao), pedido, String(resposta ?? "").slice(0, 600), valor, texto, agora());
   if (valor < 0 && texto) registrarCorrecao(dono, pedido, texto, visao);
   const chave = chavePergunta(pedido);
-  const area = String(visao || "geral");
+  const area = areaAprendizado(visao);
   if (valor > 0) {
-    db.prepare(`UPDATE receitas SET vezes = vezes + 2, atualizado = ? WHERE visao = ? AND chave = ? AND vezes >= 1`).run(agora(), area, chave);
+    db.prepare(`UPDATE receitas SET vezes = vezes + 2, atualizado = ? WHERE visao = ? AND chave = ? AND email = ? AND vezes >= 1`).run(agora(), area, chave, dono);
   }
   if (valor < 0) {
-    db.prepare(`UPDATE receitas SET vezes = MAX(vezes - 3, 0), atualizado = ? WHERE visao = ? AND chave = ?`).run(agora(), area, chave);
+    db.prepare(`UPDATE receitas SET vezes = MAX(vezes - 3, 0), atualizado = ? WHERE visao = ? AND chave = ? AND email = ?`).run(agora(), area, chave, dono);
   }
   limparCacheAprendizado();
 }
@@ -363,11 +375,12 @@ export function revisarAvaliacoes(dias = 7) {
 
 const PROCESSO_FAVORITO = /^[A-Z]{1,4}\d{2,6}-\d{2}$/;
 
-export function listarFavoritos(email) {
+export function listarFavoritos(email, incluirAcompanhamento = false) {
   return db
-    .prepare(`SELECT processo, criado FROM favoritos WHERE email = ? ORDER BY criado DESC LIMIT 8`)
+    .prepare(`SELECT processo, criado, ultimo_acompanhamento FROM favoritos WHERE email = ? ORDER BY criado DESC LIMIT 8`)
     .all(emailDe(email))
-    .map((linha) => ({ processo: String(linha.processo), criado: String(linha.criado) }));
+    .map((linha) => ({ processo: String(linha.processo), criado: String(linha.criado),
+      ...(incluirAcompanhamento ? { ultimoAcompanhamento: linha.ultimo_acompanhamento } : {}) }));
 }
 
 export function camposLogDosFavoritos(email) {
@@ -386,11 +399,12 @@ export function salvarCamposLog(email, processo, campos, acrescentar = false) {
   db.prepare("UPDATE favoritos SET campos_log = ? WHERE email = ? AND processo = ?").run(JSON.stringify(registro), conta, processo);
 }
 
-export function salvarFavorito(email, processo) {
+export function salvarFavorito(email, processo, ultimoAcompanhamento = null) {
   const numero = String(processo ?? "").trim().toUpperCase();
   if (!PROCESSO_FAVORITO.test(numero)) throw new Error("Informe o número do processo, como IM5328-26.");
   const conta = emailDe(email);
-  db.prepare(`INSERT INTO favoritos (email, processo, criado) VALUES (?, ?, ?) ON CONFLICT(email, processo) DO NOTHING`).run(conta, numero, agora());
+  db.prepare(`INSERT INTO favoritos (email, processo, criado, ultimo_acompanhamento) VALUES (?, ?, ?, ?) ON CONFLICT(email, processo) DO NOTHING`)
+    .run(conta, numero, agora(), ultimoAcompanhamento);
   const antigos = db.prepare(`SELECT processo FROM favoritos WHERE email = ? ORDER BY criado DESC`).all(conta);
   for (const item of antigos.slice(8)) {
     db.prepare(`DELETE FROM favoritos WHERE email = ? AND processo = ?`).run(conta, item.processo);
@@ -418,7 +432,8 @@ export function listarGlossario() {
   return db.prepare(`SELECT termo, significado FROM glossario ORDER BY termo`).all();
 }
 
-export function inventarioAprendizado(email) {
+export function inventarioAprendizado(email, limite = 12) {
+  const quantidade = Math.max(1, Math.min(200, Number(limite) || 12));
   const setores = db.prepare(`
     SELECT visao, 'receitas' AS tipo, COUNT(*) AS total FROM receitas GROUP BY visao
     UNION ALL
@@ -426,7 +441,7 @@ export function inventarioAprendizado(email) {
     UNION ALL
     SELECT visao, 'correções' AS tipo, COUNT(*) AS total FROM correcoes GROUP BY visao
     ORDER BY visao, tipo`).all();
-  const receitas = db.prepare("SELECT ferramentas, vezes, atualizado FROM receitas WHERE visao = 'ti' ORDER BY atualizado DESC LIMIT 12").all()
+  const receitas = db.prepare("SELECT visao, chave, ferramentas, vezes, atualizado FROM receitas ORDER BY atualizado DESC LIMIT ?").all(quantidade)
     .map(({ ferramentas, ...registro }) => {
       let nomes = [];
       try {
@@ -439,8 +454,8 @@ export function inventarioAprendizado(email) {
     setores,
     glossario: listarGlossario(),
     preferencias: listarPreferencias(email),
-    correcoes: correcoesRecentes(email),
-    observacoes: db.prepare("SELECT licao, atualizado FROM observacoes WHERE visao = 'ti' ORDER BY atualizado DESC LIMIT 12").all(),
+    correcoes: db.prepare("SELECT visao, pergunta, correcao, criado FROM correcoes WHERE email = ? ORDER BY id DESC LIMIT ?").all(emailDe(email), quantidade),
+    observacoes: db.prepare("SELECT visao, licao, atualizado FROM observacoes ORDER BY atualizado DESC LIMIT ?").all(quantidade),
     receitas,
   };
 }
@@ -490,7 +505,19 @@ export function registrarFalha(email, visao, pergunta, motivo) {
   );
 }
 
-const FALHA_RESPOSTA = /n[aã]o consegui|n[aã]o encontrei|n[aã]o vou listar|n[aã]o retornou|n[aã]o devolveu|n[aã]o encontrado/i;
+const FALHA_RESPOSTA = /n[aã]o consegui|n[aã]o encontrei|n[aã]o vou listar|n[aã]o retornou|n[aã]o devolveu|n[aã]o encontrado|nenhum(?:a)? (?:registro|linha)|sem (?:registros|resultados)/i;
+
+function retornoUtil(conteudo) {
+  const texto = conteudo.trim();
+  if (!texto || /^(?:erro\s*:|esta consulta j[aá] foi executada)/i.test(texto)) return false;
+  try {
+    const dados = JSON.parse(texto);
+    return !dados?.erro && !dados?.previa && dados?.ok !== false &&
+      (!Array.isArray(dados?.linhas) || dados.linhas.length > 0);
+  } catch {
+    return true;
+  }
+}
 
 function argsDaChamada(bruto) {
   if (bruto && typeof bruto === "object") return bruto;
@@ -535,10 +562,9 @@ export function licoesDaConversa(mensagens) {
     if (mensagem?.role === "tool") atual.resultados.set(mensagem.tool_call_id, String(mensagem.content || ""));
   }
   if (atual) turnos.push(atual);
-  return turnos.map((turno, indice) => {
+  return turnos.map(turno => {
     const uteis = turno.chamadas.filter((chamada) => {
-      const texto = turno.resultados.get(chamada.id) || "";
-      return chamada.nome && texto && !texto.startsWith("Erro:");
+      return LEITURAS_APRENDIDAS.has(chamada.nome) && retornoUtil(turno.resultados.get(chamada.id) || "");
     });
     const tabelas = [...new Set(uteis.flatMap((chamada) => tabelasDoTexto(turno.resultados.get(chamada.id))))];
     return {
@@ -546,9 +572,9 @@ export function licoesDaConversa(mensagens) {
       ferramentas: uteis.map((chamada) => ({ nome: chamada.nome, args: chamada.args })),
       tabelas,
       falhou: !turno.resposta.trim() || FALHA_RESPOSTA.test(turno.resposta),
-      seguinte: turnos[indice + 1]?.pergunta || "",
     };
-  }).filter((item) => item.pergunta.trim() && item.ferramentas.length);
+  }).filter((item) => item.pergunta.trim() && !pareceCorrecao(item.pergunta) && item.ferramentas.length &&
+    !/^(?:Consulte o banco|Consulte de novo|Não liste nomes|LISTA COMPLETA|AUTOAVALIAÇÃO)/i.test(item.pergunta));
 }
 
 function textoLicao(item) {
@@ -558,29 +584,15 @@ function textoLicao(item) {
 }
 
 export function observarConversa(email, visao, mensagens) {
-  const area = String(visao || "geral");
+  const area = areaAprendizado(visao);
   const licoes = licoesDaConversa(mensagens);
   const gravar = db.prepare(
     `INSERT INTO observacoes (visao, chave, licao, atualizado) VALUES (?, ?, ?, ?)
      ON CONFLICT(visao, chave) DO UPDATE SET licao = excluded.licao, atualizado = excluded.atualizado`,
   );
   let mudou = false;
-  for (let indice = 0; indice < licoes.length; indice += 1) {
-    const item = licoes[indice];
-    if (item.falhou) {
-      const proxima = licoes[indice + 1];
-      if (proxima && !proxima.falhou) {
-        const correcao = textoLicao(proxima);
-        const ja = db
-          .prepare(`SELECT 1 AS ok FROM correcoes WHERE email = ? AND pergunta = ? AND correcao = ? LIMIT 1`)
-          .get(emailDe(email), String(item.pergunta).trim().slice(0, 240), correcao.slice(0, 400));
-        if (!ja) {
-          registrarCorrecao(email, item.pergunta, correcao, area);
-          mudou = true;
-        }
-      }
-      continue;
-    }
+  for (const item of licoes) {
+    if (item.falhou) continue;
     const chave = chavePergunta(item.pergunta);
     if (!chave) continue;
     const licao = textoLicao(item);
@@ -595,18 +607,6 @@ export function observarConversa(email, visao, mensagens) {
   return licoes.filter((item) => !item.falhou).length;
 }
 
-function observacoesRelevantes(visao, pergunta) {
-  const chave = chavePergunta(pergunta);
-  if (!chave) return [];
-  return db
-    .prepare(`SELECT chave, licao FROM observacoes WHERE visao = ? ORDER BY atualizado DESC LIMIT 80`)
-    .all(String(visao || "geral"))
-    .map((item) => ({ ...item, nota: parecido(chave, item.chave) }))
-    .filter((item) => item.nota >= 0.34 || item.chave === chave)
-    .sort((a, b) => b.nota - a.nota)
-    .slice(0, 4);
-}
-
 function comunsDe(a, b) {
   const x = palavras(a);
   const y = palavras(b);
@@ -617,61 +617,53 @@ function comunsDe(a, b) {
 
 export function escolherAutocorrecoes(pergunta, linhas, email = "") {
   const dono = emailDe(email);
-  const pedido = chavePergunta(pergunta);
+  if (!dono) return [];
+  const normalizar = valor => String(valor ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/\s+/g, " ").trim().replace(/[?.!]+$/, "");
+  const pedido = normalizar(pergunta);
+  const qualificadores = texto => texto.match(/\b(?:sem|exceto|nao|embarque|desembarque|previst[oa]|real|realizad[oa]|hoje|ontem|amanha)\b/g)?.join() ?? "";
+  const vistos = new Set();
   return (Array.isArray(linhas) ? linhas : [])
-    .map((item) => {
-      const comparado = chavePergunta(item?.pergunta);
-      return {
-        ...item,
-        nota: parecido(pedido, comparado),
-        comuns: comunsDe(pedido, comparado),
-        mesma: Boolean(dono) && emailDe(item?.email) === dono,
-      };
-    })
-    .filter((item) => {
-      if (item.comuns < 2) return false;
-      const temComentario = String(item.comentario || "").trim().length > 0;
-      if (temComentario) return item.nota >= 0.18 || (item.mesma && item.nota >= 0.12);
-      return item.nota >= 0.45;
+    .filter(item => emailDe(item?.email) === dono && String(item.comentario ?? "").trim())
+    .flatMap(item => {
+      const comparado = normalizar(item.pergunta);
+      if (!comparado || vistos.has(comparado)) return [];
+      vistos.add(comparado);
+      if (pedido === comparado) return [{ ...item, nota: 1 }];
+      const referencias = texto => texto.match(/\b[a-z]{1,4}\d{2,6}-\d{2}\b|\d+/g)?.join() ?? "";
+      const nota = parecido(pedido, comparado);
+      return nota >= 0.5 && comunsDe(pedido, comparado) >= 3 &&
+        referencias(pedido) === referencias(comparado) && qualificadores(pedido) === qualificadores(comparado)
+        ? [{ ...item, nota }] : [];
     })
     .sort((a, b) => b.nota - a.nota)
-    .slice(0, 3);
+    .slice(0, 1);
 }
 
 export function textoDasAutocorrecoes(itens) {
   const lista = Array.isArray(itens) ? itens : [];
   if (!lista.length) return "";
-  const linhas = [
-    "AUTOCORREÇÃO OBRIGATÓRIA: uma pergunta parecida já foi recusada. Obedeça o comentário nesta resposta e não repita a resposta recusada.",
-    "Se pediram um único valor, responda só esse valor, sem tabela, sem cliente e sem lista.",
-  ];
+  const linhas = ["CORREÇÃO ANTERIOR DESTA CONTA: aplique quando couber ao pedido atual. Uma correção é contexto, não uma fonte de fatos. Consulte os dados e respeite o escopo atual."];
   for (const item of lista) {
-    const pedido = String(item.pergunta || "").replace(/\s+/g, " ").trim();
-    const motivo = String(item.comentario || "").replace(/\s+/g, " ").trim();
-    const recusada = String(item.resposta || "").replace(/\s+/g, " ").trim().slice(0, 180);
-    linhas.push(`- Pedido recusado: "${pedido}"`);
-    if (motivo) linhas.push(`  O que fazer: ${motivo}`);
-    if (recusada) linhas.push(`  Não repita: ${recusada}`);
+    linhas.push(JSON.stringify({ pedido: item.pergunta, correcao: item.comentario }));
   }
   return linhas.join("\n");
 }
 
-function avaliacoesRecusadas() {
-  const desde = new Date(Date.now() - 21 * 24 * 60 * 60 * 1000).toISOString();
-  return db
-    .prepare(
-      `SELECT email, visao, pergunta, resposta, comentario FROM avaliacoes
-       WHERE nota < 0 AND criado >= ? ORDER BY id DESC LIMIT 80`,
-    )
-    .all(desde);
-}
-
-export function textoObservado(email, visao, pergunta) {
-  const linhas = [];
-  for (const item of observacoesRelevantes(visao, pergunta)) {
-    linhas.push(`- "${item.chave}" → ${item.licao}`);
+export function textoDasCorrecoes({ email, visao, mensagens, usarMemoria = true }) {
+  const ultima = mensagens.findLast(item => item?.role === "user")?.content ?? "";
+  const corrigido = pedidoCorrigidoDaConversa(mensagens);
+  if (corrigido) {
+    return "CORREÇÃO NO PEDIDO ATUAL: retome o pedido anterior conforme a alteração explícita da última mensagem. " +
+      "Preserve as partes que continuam válidas. Confirme os fatos na fonte autorizada e refaça o recorte se necessário.\n" +
+      JSON.stringify({ pedido: corrigido, correcao: ultima });
   }
-  return linhas.length ? `LIÇÕES LIDAS NAS CONVERSAS:\n${linhas.join("\n")}` : "";
+  if (!usarMemoria) return "";
+  const area = areaAprendizado(visao);
+  const linhas = db.prepare(`SELECT email, pergunta, correcao AS comentario FROM correcoes
+    WHERE email = ? AND (visao IN (?, ?) OR (visao = '' AND ? != 'pessoal')) ORDER BY id DESC LIMIT 80`)
+    .all(emailDe(email), area, area === "admin" ? "tudo" : area, area);
+  return textoDasAutocorrecoes(escolherAutocorrecoes(ultima, linhas, email));
 }
 
 export function revisarFalhas(dias = 7) {
@@ -758,38 +750,15 @@ const EXEMPLOS = {
   geral: ["Resumo de um processo → resumo_processo { numero }."],
 };
 
-function correcoesRelevantes(email, pergunta, visao) {
-  const proprias = db
-    .prepare(`SELECT pergunta, correcao FROM correcoes WHERE email = ? ORDER BY id DESC LIMIT 40`)
-    .all(emailDe(email));
-  const recentes = proprias.slice(0, 2);
-  const parecidas = proprias
-    .slice(2)
-    .map((item) => ({ item, nota: parecido(pergunta, `${item.pergunta} ${item.correcao}`) }))
-    .filter((x) => x.nota >= 0.2)
-    .sort((a, b) => b.nota - a.nota)
-    .slice(0, 3)
-    .map((x) => x.item);
-  const daVisao = db
-    .prepare(`SELECT pergunta, correcao FROM correcoes WHERE visao = ? AND email != ? AND visao != '' ORDER BY id DESC LIMIT 60`)
-    .all(String(visao || "geral"), emailDe(email))
-    .map((item) => ({ item, nota: parecido(pergunta, `${item.pergunta} ${item.correcao}`) }))
-    .filter((x) => x.nota >= 0.28)
-    .sort((a, b) => b.nota - a.nota)
-    .slice(0, 3)
-    .map((x) => x.item);
-  return { proprias: [...recentes, ...parecidas], daVisao };
-}
-
 function caminhosAprendidos(visao, pergunta) {
   const chave = chavePergunta(pergunta);
   if (!chave) return [];
   return db
     .prepare(`SELECT chave, ferramentas, vezes FROM receitas WHERE visao = ? AND vezes >= 1 ORDER BY vezes DESC LIMIT 80`)
-    .all(String(visao || "geral"))
+    .all(areaAprendizado(visao))
     .filter((item) => encaixam(item.chave, chave))
     .map((item) => ({ ...item, nota: parecido(chave, item.chave) }))
-    .filter((item) => item.nota >= 0.34)
+    .filter((item) => item.nota >= 0.55)
     .sort((a, b) => b.nota - a.nota || b.vezes - a.vezes)
     .slice(0, 4);
 }
@@ -798,47 +767,25 @@ function textoDaReceita(ferramentas) {
   try {
     const lista = JSON.parse(ferramentas);
     if (!Array.isArray(lista)) return "";
-    return lista
-      .slice(0, 3)
-      .map((item) => `${item.nome} ${JSON.stringify(item.args ?? {})}`)
-      .join(" e depois ")
-      .replace(/20\d{2}-\d{2}-\d{2}/g, "{data}")
-      .slice(0, 240);
+    return lista.map(item => item?.nome).filter(nome => LEITURAS_APRENDIDAS.has(nome)).slice(0, 3).join(" e depois ");
   } catch {
     return "";
   }
 }
 
 export function textoAprendizado({ email, visao, mensagens }) {
-  const pergunta = [...(Array.isArray(mensagens) ? mensagens : [])].reverse().find((m) => m.role === "user")?.content ?? "";
-  const linhas = [textoFixoAprendizado(email, visao)];
-  const correcoes = correcoesRelevantes(email, pergunta, visao);
-  if (correcoes.proprias.length) {
-    linhas.push("CORREÇÕES JÁ FEITAS POR ESTA PESSOA (a próxima resposta tem de seguir a correção, sem repetir o erro):");
-    for (const item of correcoes.proprias) linhas.push(`- Depois de "${item.pergunta}", a correção foi: ${item.correcao}`);
-  }
-  const autocorrecao = textoDasAutocorrecoes(escolherAutocorrecoes(pergunta, avaliacoesRecusadas(), email));
-  if (autocorrecao) linhas.push(autocorrecao);
-  if (correcoes.daVisao.length) {
-    linhas.push("CORREÇÕES JÁ CONFIRMADAS NESTA VISÃO (valem para perguntas parecidas):");
-    for (const item of correcoes.daVisao) linhas.push(`- Depois de "${item.pergunta}", a correção foi: ${item.correcao}`);
-  }
-  const observado = textoObservado(email, visao, pergunta);
-  if (observado) linhas.push(observado);
+  const lista = Array.isArray(mensagens) ? mensagens : [];
+  const pergunta = lista.findLast((m) => m.role === "user")?.content ?? "";
+  const linhas = [textoFixoAprendizado(email, visao), textoDasCorrecoes({ email, visao, mensagens: lista })];
   const caminhos = caminhosAprendidos(visao, pergunta);
-  if (caminhos.length) {
-    linhas.push("CAMINHOS QUE JÁ DERAM CERTO (repita a ferramenta quando a pergunta for parecida, sem inventar outra):");
-    for (const item of caminhos) {
-      const texto = textoDaReceita(item.ferramentas);
-      if (texto) linhas.push(`- "${item.chave}" → ${texto}`);
-    }
-  }
+  const sugestoes = [...new Set(caminhos.map(item => textoDaReceita(item.ferramentas)).filter(Boolean))];
+  if (sugestoes.length) linhas.push("Ferramentas de leitura usadas em pedidos parecidos. Escolha pelas evidências e monte os argumentos a partir do pedido atual:", ...sugestoes);
   const glossario = glossarioRelevante(pergunta);
   if (glossario.length) {
     linhas.push("GLOSSÁRIO DO NEGÓCIO:");
     for (const item of glossario) linhas.push(`- ${item.termo}: ${item.significado}`);
   }
-  const resumo = resumoDaConversa(mensagens);
+  const resumo = resumoDaConversa(lista);
   if (resumo) linhas.push(resumo);
   return linhas.filter(Boolean).join("\n");
 }

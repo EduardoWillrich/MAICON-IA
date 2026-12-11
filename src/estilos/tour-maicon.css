@@ -1,0 +1,73 @@
+.chat-tour svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chat-tour {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--reply-text);
+}
+.chat-tour::backdrop { background: transparent; }
+.chat-tour-sombra { position: absolute; inset: 0; background: rgb(6 7 10 / 72%); }
+.chat-tour-destaque {
+  position: absolute;
+  border: 1px solid var(--reply-accent);
+  border-radius: 12px;
+  box-shadow: 0 0 0 150vmax rgb(6 7 10 / 72%);
+  pointer-events: none;
+}
+.chat-tour-cartao {
+  position: absolute;
+  width: min(340px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  padding: 15px 16px 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--reply-border);
+  border-radius: 16px;
+  background: var(--reply-elevated);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 32%);
+}
+.chat-tour-topo { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chat-tour-topo small { color: var(--reply-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chat-tour-cartao h2 { margin: 6px 0; font-size: 18px; line-height: 1.25; outline: none; }
+.chat-tour-cartao p { margin: 0; color: var(--reply-muted); font-size: 13px; line-height: 1.55; }
+.chat-tour-acoes { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 17px; }
+.chat-tour button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 5px 12px;
+  border: 1px solid var(--reply-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--reply-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.chat-tour button:hover { background: var(--reply-cell); }
+.chat-tour button:focus-visible { outline: 2px solid var(--reply-accent); outline-offset: 2px; }
+.chat-tour button.chat-tour-fechar { width: 28px; min-height: 28px; margin: -3px -4px 0 0; padding: 0; border-color: transparent; color: var(--reply-muted); }
+.chat-tour button.chat-tour-avancar { border-color: transparent; background: var(--reply-action); color: #fff; }
+.chat-tour button.chat-tour-avancar:hover { background: var(--reply-action-hover); }
+.chat-tour button svg { width: 15px; height: 15px; }

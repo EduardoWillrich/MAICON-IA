@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 
 const nomeRede = "maicon.conlinebr.com.br";
@@ -28,7 +28,9 @@ function redirecionaIp() {
   };
 }
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
+  const { MAICON_DEV_API_TARGET } = loadEnv(mode, process.cwd(), "MAICON_DEV_API_");
+  const destinoApi = MAICON_DEV_API_TARGET?.trim() || "http://127.0.0.1:8787";
 
   return {
     plugins: [react(), redirecionaIp()],
@@ -43,7 +45,7 @@ export default defineConfig(() => {
       watch: {
         ignored: ["**/.env", "**/.env.*", "**/tsconfig.json", "**/tsconfig.*.json", "**/sql/**", "**/certs/**"],
       },
-      proxy: { "/api": "http://127.0.0.1:8787" },
+      proxy: { "/api": destinoApi },
     },
     preview: { host: true, port: 5173, https, allowedHosts: [nomeRede] },
   };

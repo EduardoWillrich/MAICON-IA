@@ -7,46 +7,25 @@ import {
   podeTrocarChave,
 } from "../server/filaIa.js";
 
-test("a chave da OpenAI tem prioridade e não entra na fila do OpenRouter", () => {
+test("a fila usa somente a chave da OpenAI", () => {
   assert.deepEqual(filaDeChaves([], { OPENAI_API_KEY: "chave-openai", OPENROUTER_API_KEY: "chave-legada" }), [
     { provedor: "openai", chave: "chave-openai", extra: "" },
   ]);
 });
 
-test("a fila usa somente a chave OpenRouter do ambiente", () => {
-  const fila = filaDeChaves([], {
-    OLLAMA_API_KEY: "teste-ollama",
-    OPENROUTER_API_KEY: "teste-openrouter",
-    GOOGLE_API_KEY: "teste-google",
-  });
-  assert.deepEqual(fila.map((item) => item.provedor), ["openrouter"]);
-  assert.deepEqual(fila.map((item) => item.chave), ["teste-openrouter"]);
-});
-
-test("a fila ignora chaves pessoais e antigas do OpenRouter", () => {
+test("sem a chave da OpenAI a fila fica vazia", () => {
   const fila = filaDeChaves(
-    [
-      { provedor: "openrouter", chave: "teste-openrouter" },
-      { provedor: "outro", chave: "teste-outro" },
-    ],
-    { OPENROUTER_API_KEY: "chave-do-ambiente" },
-  );
-  assert.deepEqual(fila.map((item) => item.chave), ["chave-do-ambiente"]);
-});
-
-test("Google e chaves pessoais não substituem OpenRouter ausente", () => {
-  const fila = filaDeChaves(
-    [{ provedor: "openrouter", chave: "teste-pessoal" }],
-    { OPENROUTER_API_KEY: "  ", GOOGLE_API_KEY: "teste-google" },
+    [{ provedor: "openai", chave: "chave-pessoal" }],
+    { OPENROUTER_API_KEY: "teste-openrouter", GOOGLE_API_KEY: "teste-google", OLLAMA_API_KEY: "teste-ollama" },
   );
   assert.deepEqual(fila, []);
 });
 
-test("401 numa chave do DeepSeek usa a próxima", async () => {
+test("401 numa chave usa a próxima", async () => {
   const tentativas = [];
   const fila = [
-    { provedor: "openrouter", chave: "chave-vencida" },
-    { provedor: "openrouter", chave: "chave-reserva" },
+    { provedor: "openai", chave: "chave-vencida" },
+    { provedor: "openai", chave: "chave-reserva" },
   ];
   const resposta = await executarFilaComFallback(fila, async (item) => {
     tentativas.push(item.chave);
@@ -68,8 +47,8 @@ test("abort do usuário não troca de chave", async () => {
   await assert.rejects(
     executarFilaComFallback(
       [
-        { provedor: "openrouter", chave: "chave-a" },
-        { provedor: "openrouter", chave: "chave-b" },
+        { provedor: "openai", chave: "chave-a" },
+        { provedor: "openai", chave: "chave-b" },
       ],
       async () => {
         tentativas += 1;
@@ -86,8 +65,8 @@ test("erro de programação não troca de chave", async () => {
   await assert.rejects(
     executarFilaComFallback(
       [
-        { provedor: "openrouter", chave: "chave-a" },
-        { provedor: "openrouter", chave: "chave-b" },
+        { provedor: "openai", chave: "chave-a" },
+        { provedor: "openai", chave: "chave-b" },
       ],
       async () => {
         tentativas += 1;
@@ -102,7 +81,7 @@ test("erro de programação não troca de chave", async () => {
 test("erro que não é falta de crédito não vira mensagem genérica", async () => {
   await assert.rejects(
     executarFilaComFallback(
-      [{ provedor: "openrouter", chave: "teste-openrouter" }],
+      [{ provedor: "openai", chave: "teste-openrouter" }],
       async () => {
         throw new Error("Unauthorized");
       },
@@ -128,14 +107,14 @@ test("limite por minuto não parece cota esgotada", async () => {
 test("falta de crédito avisa para recarregar a chave", async () => {
   await assert.rejects(
     executarFilaComFallback(
-      [{ provedor: "openrouter", chave: "teste-openrouter" }],
+      [{ provedor: "openai", chave: "teste-openrouter" }],
       async () => {
         const erro = new Error("insufficient credits");
         erro.status = 402;
         throw erro;
       },
     ),
-    /cota do OpenRouter acabou/,
+    /cota da OpenAI acabou/,
   );
 });
 
@@ -170,11 +149,11 @@ test("reconhece crédito, cota e janela estourada", () => {
   assert.equal(estouroDeTokens(Object.assign(new Error("Insufficient credits"), { status: 402 })), true);
   assert.equal(estouroDeTokens(Object.assign(new Error("Rate limit exceeded"), { status: 429 })), true);
   assert.equal(estouroDeTokens(new Error("This model's maximum context length is 1048576 tokens.")), true);
-  assert.equal(estouroDeTokens(new Error("Os créditos da IA acabaram. Recarregue a chave do OpenRouter para continuar.")), true);
+  assert.equal(estouroDeTokens(new Error("Os créditos da IA acabaram. Recarregue a chave para continuar.")), true);
 });
 
 test("não trata falha comum como estouro de tokens", () => {
   assert.equal(estouroDeTokens(Object.assign(new Error("Unauthorized"), { status: 401 })), false);
-  assert.equal(estouroDeTokens(Object.assign(new Error("OpenRouter indisponível"), { status: 503 })), false);
+  assert.equal(estouroDeTokens(Object.assign(new Error("modelo indisponível"), { status: 503 })), false);
   assert.equal(estouroDeTokens(new Error("modelo inexistente")), false);
 });

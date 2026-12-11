@@ -6,6 +6,7 @@ import { botaoDaPergunta, consultaDeAtividade, pedidoOrientacaoAtividades } from
 import { executarFuncao } from "../server/funcoes.js";
 import { camposPedidos, camposValidos } from "../server/comandosBot.js";
 import { classificarResultado } from "../server/operacoesBot.js";
+import { pedidoOperacional } from "../shared/pedidosOperacionais.js";
 
 const leituras = [
   "Leia a atividade 0018.2 do processo IM2099-25 teste e diga o que falta para concluir.",
@@ -16,6 +17,36 @@ const leituras = [
   "Consulte a atividade 0024, sem concluir.",
   "Não conclua a atividade 0024, apenas leia.",
 ];
+
+test("consulta de atividades preserva a situação, o processo e o período", async () => {
+  const pergunta = "me mostre as atividades concluidas desse processo em novembro de 2026";
+  const pedido = pedidoOperacional([
+    { role: "user", content: "Mostre o acompanhamento." },
+    { role: "assistant", content: "Processo IM7028-26" },
+    { role: "user", content: pergunta },
+  ]);
+  assert.equal(pedido.situacao, "concluidas");
+  assert.equal(pedido.numero, "IM7028-26");
+  assert.equal(pedidoOperacional([{ role: "user", content: "Liste as atividades não concluídas do IM7028-26" }]).situacao, "nao_concluidas");
+  const pool = { request() {
+    const dados = {};
+    return {
+      input(k, _tipo, v) { dados[k] = v; return this; },
+      async query(sql) {
+        assert.match(sql, /Ati\.Situacao = 4/);
+        assert.match(sql, /Ati\.Data_Termino >= CONVERT\(date, @inicio\)/);
+        assert.equal(dados.numero, "IM7028-26");
+        assert.equal(dados.inicio, "2026-11-01");
+        assert.equal(dados.fim, "2026-12-01");
+        return { recordset: [{ Codigo: "0018", Atividade: "CONFIRMAR EMBARQUE", Situacao: 4, Total: 1 }] };
+      },
+    };
+  } };
+  const resultado = await executarFuncao(pool, "andamento_atividade", { ...pedido, situacao: "pendentes" }, { papel: "admin", pergunta });
+  assert.match(resultado.texto, /1 atividade concluída /);
+  assert.match(resultado.texto, /CONFIRMAR EMBARQUE.*Concluída/);
+  assert.doesNotMatch(resultado.texto, /Ainda não iniciada|Previsão/);
+});
 test("perguntar sobre conclusão e estado nunca é ordem para clicar", () => {
   for (const t of leituras) { assert.equal(botaoDaPergunta(t), "", t); assert.equal(consultaDeAtividade(t), true, t); }
 });

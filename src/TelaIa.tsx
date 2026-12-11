@@ -9,6 +9,7 @@ import { gravarUsuario, type UsuarioGoogle } from "./sessao";
 type Acesso = {
   admin: boolean;
   chat: boolean;
+  pessoal: boolean;
   bloqueado: boolean;
   log: boolean;
   memoria: boolean;
@@ -30,6 +31,7 @@ type Acesso = {
 const ACESSO_INICIAL: Acesso = {
   admin: false,
   chat: false,
+  pessoal: false,
   bloqueado: false,
   log: false,
   memoria: false,
@@ -112,6 +114,7 @@ export function TelaIa({ usuario, onSair }: { usuario: UsuarioGoogle; onSair: ()
         const proximas: Acesso = {
           admin,
           chat: dados.verChat === true,
+          pessoal: dados.verPessoal === true,
           bloqueado: dados.nivelIa === "bloqueado",
           log: Boolean(dados.verLog && dados.fazerLog),
           memoria: Boolean(dados.verMemoria && dados.fazerMemoria),

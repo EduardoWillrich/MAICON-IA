@@ -58,7 +58,7 @@ function desdePergunta(mensagens) {
   return pares((mensagens ?? []).slice(inicio));
 }
 
-export function rodadasDesdePergunta(mensagens) {
+export function rodadasDesdePergunta(mensagens, ferramenta) {
   let inicio = 0;
   for (let i = (mensagens ?? []).length - 1; i >= 0; i--) {
     if (mensagens[i]?.role === "user") {
@@ -66,7 +66,9 @@ export function rodadasDesdePergunta(mensagens) {
       break;
     }
   }
-  return (mensagens ?? []).slice(inicio).filter((mensagem) => mensagem?.role === "assistant" && mensagem.tool_calls?.length).length;
+  return (mensagens ?? []).slice(inicio).filter(mensagem =>
+    mensagem?.role === "assistant" && mensagem.tool_calls?.some(chamada => !ferramenta || chamada.function?.name === ferramenta),
+  ).length;
 }
 
 function catalogo(lista) {
@@ -223,34 +225,31 @@ export function conferirTabelas(mensagens) {
 
 export function amostraDaConsulta(mensagens) {
   return desdePergunta(mensagens)
-    .map((item) => item.content.trim())
-    .filter((texto) => texto && !/^Erro:/i.test(texto))
-    .slice(-2)
-    .join("\n\n")
-    .slice(0, 4000);
-}
-
-export function respostaConfereComRetorno(resposta, mensagens) {
-  const texto = String(resposta ?? "");
-  if (/```(?:rota|log|painel|dia)/.test(texto)) return true;
-  const amostra = amostraDaConsulta(mensagens).replace(/\s+/g, " ").trim();
-  if (amostra.length < 80) return false;
-  return texto.includes(amostra.slice(0, 80));
+    .filter(({ chamada, content }) => content.trim() && !["buscar_tabelas", "listar_colunas"].includes(chamada?.function?.name))
+    .slice(-4)
+    .map(({ chamada, content }) => {
+      const texto = content.trim();
+      const recorte = texto.length > 4000 ? `${texto.slice(0, 2500)}\n[trecho omitido]\n${texto.slice(-1500)}` : texto;
+      return chamada?.function?.name ? `${chamada.function.name}\n${recorte}` : recorte;
+    })
+    .join("\n\n");
 }
 
 export function lerJulgamento(texto) {
   const bruto = String(texto ?? "");
   const trecho = bruto.match(/\{[\s\S]*\}/);
-  if (!trecho) return { ok: true, motivo: "", deNovo: false };
+  if (!trecho) return { ok: null, motivo: "", deNovo: false };
   try {
     const dados = JSON.parse(trecho[0]);
     if (dados.ok === false) {
       const motivo = String(dados.motivo || "A resposta não confere com a consulta.").slice(0, 400);
-      const deNovo = dados.deNovo === true || /tabela|coluna|cat[aá]logo|sql|join|chave/i.test(motivo);
-      return { ok: false, motivo, deNovo };
+      const deNovo = typeof dados.deNovo === "boolean" ? dados.deNovo : /tabela|coluna|cat[aá]logo|sql|join|chave/i.test(motivo);
+      const resposta = typeof dados.resposta === "string" ? dados.resposta.trim() : "";
+      return { ok: false, motivo, deNovo, ...(resposta ? { resposta } : {}) };
     }
+    if (dados.ok === true) return { ok: true, motivo: "", deNovo: false };
   } catch {
-    return { ok: true, motivo: "", deNovo: false };
+    return { ok: null, motivo: "", deNovo: false };
   }
-  return { ok: true, motivo: "", deNovo: false };
+  return { ok: null, motivo: "", deNovo: false };
 }

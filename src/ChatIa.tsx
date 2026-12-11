@@ -1,14 +1,20 @@
-﻿import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useMemo } from "react";
 import { RespostaTexto as TextoResposta, CabecalhoResposta } from "./RespostaTexto";
 import { IconeAcaoResposta } from "./IconeAcaoResposta";
 import {IconeTransporte} from './IconeTransporte';
 import { PensandoResposta } from "./PensandoResposta";
+import { AgenteMaicon } from "./AgenteMaicon";
+import { TourMaicon, type PassoTourMaicon } from "./TourMaicon";
+import { AvisosEmail, type AvisoEmail } from "./AvisosEmail";
+import { CentralNotificacoes, type EstadoCentralNotificacoes, type GrupoNotificacoes } from "./CentralNotificacoes";
+import { ocultarIdsPessoais, type ReferenciaPessoal } from "../shared/conversaPessoal.js";
 import { ResultadosConsulta as ListaConsulta } from "./ResultadosConsulta";
-import { semDadosRepetidos, usarTabelaConsulta, linhasDaLista } from "./respostaConsulta";
-import { pedidoFichaCliente } from "../server/pedidoFicha.js";
+import { cabecalhoTabelaMarkdown, semDadosRepetidos, usarTabelaConsulta, linhasDaLista } from "./respostaConsulta";
+import { pedeAssuntoFicha, pedidoFichaCliente } from "../server/pedidoFicha.js";
 import logoMaiconPng from "./assets/maicon-logo.png";
 import logoMaicon from "./assets/maicon-logo.svg";
+import simboloMaicon from "./assets/maicon-symbol-white.png";
 import logoConline from "./assets/conline-logo.png";
 import logoConlineVermelha from "./assets/conline-logo-vermelha.png";
 import FollowUp, { type FollowUpData } from "./FollowUp";
@@ -25,18 +31,22 @@ import {
   type RelatorioChat,
   type SecaoRelatorio,
 } from "./pdfRelatorio";
-import { calculosDaConsulta, guardarReceita, linhasDaConsulta, receitaSalva, textoDaConsulta, type Receita } from "./receitasIa";
+import { calculosDaConsulta, linhasDaConsulta, receitaSalva, textoDaConsulta, type Receita } from "./receitasIa";
 import { perguntaAtrasosDaCarteira, perguntaMeusProcessosAbertos } from "../shared/pedidoProcessosAbertos.js";
-import { agenteDoPedido, nomesDosAgentes, type AgenteIa } from "../shared/agentesIa.js";
+import { agenteDoPedido, modoPessoal, nomesDosAgentes, pedidoPendenciasFinanceiras, type AgenteIa } from "../shared/agentesIa.js";
 import { pedidoOrientacaoAtividades } from "../server/intencaoAtividade.js";
 import { InicioPainel } from "./InicioPainel";
 import { ResumoProcessosChat } from "./ResumoProcessosChat";
 import { PainelInteligencia } from "./PainelInteligencia";
-import { CerebroIa, IconeCerebro } from "./CerebroIa";
+import { AvisosAcompanhamentos, useAvisosAcompanhamentos } from "./AvisosAcompanhamentos";
+import { ModeloCotacaoNoChat } from "./CotacaoMaritima";
+import { montarModeloCotacaoMaritima, type ModeloCotacaoMaritima, type PedidoCotacaoMaritima } from "./modeloCotacaoMaritima";
+import { CerebroIa, IconeCerebro, NOME_MAICON_MIND } from "./CerebroIa";
 import { ModelosImpressao } from "./ModelosImpressao";
 import { PermissoesInteligenciaConta, PreviaAcessoConta, usePreviaAcessoConta } from "./PreviaAcessoConta";
 import { AvaliacaoResposta } from "./AvaliacaoResposta";
-import { garantirEnvioGmail, renovarTokenGmail } from "./tokenGmail";
+import { autorizarArquivoGmail, autorizarLeituraGmail, garantirEnvioGmail, prepararLoginGoogle } from "./tokenGmail";
+import { lerTokenGmailValido } from "./sessao";
 import { SqlDestaque } from "./SqlDestaque";
 import { DiaCard, LogCard, PainelTiCard, diaDoTexto, explicarLog, logDoTexto, painelDoTexto } from "./PainelTi";
 import { resumoDoDia } from "./resumoDoDia";
@@ -46,7 +56,7 @@ import { pedidoOperacional } from "../shared/pedidosOperacionais.js";
 import { faltaProjetoTarefas } from "../server/projetoPedido.js";
 import { agruparTransacoes, LogProcesso, recortarHistorico, referenciaEventoLog, ResumoLogTexto, type AlertaCampoLog } from "./LogProcesso";
 import { completarConsultaLog } from "./ferramentasIa";
-import { formatarDataHora, formatarDatasNoTexto } from "./datas";
+import { formatarDataHora, formatarDatasNoTexto, isoParaBr } from "./datas";
 import { baixarPdfProposta } from "./pdfProposta";
 import { acoesDoEvento, camposQueMudaram, nomeProprio, rotuloCampo } from "./relatorio";
 import { rotuloTipo } from "./types";
@@ -147,73 +157,19 @@ function PreviaRelatorio({
   );
 }
 
-const IAS_CONSUMO = ["openai", "google", "openrouter"] as const;
-type IaConsumo = (typeof IAS_CONSUMO)[number];
-const ROTULO_CONSUMO: Record<IaConsumo, { nome: string; aba: string; texto: string }> = {
-  openai: {
-    nome: "GPT-5.4",
-    aba: "OpenAI",
-    texto: "Histórico de consumo do GPT-5.4 pela API da OpenAI.",
-  },
-  google: {
-    nome: "Gemini 3.5 Flash-Lite",
-    aba: "Google",
-    texto: "Histórico de consumo do Gemini 3.5 Flash-Lite.",
-  },
-  openrouter: {
-    nome: "Nemotron 3.5 Lightning",
-    aba: "OpenRouter",
-    texto: "Consumo do Nemotron 3.5 Lightning gratuito pelo OpenRouter.",
-  },
-};
-
 type SaldoIa = {
   openai?: { ativo: boolean; pedidos: number; tokens: number };
-  google: { pedidos: number; limite: number; restam: number; tokens: number };
-  openrouter: {
-    ativo: boolean;
-    usado: number | null;
-    teto: number | null;
-    restante: number | null;
-    pedidos: number;
-    limite: number | null;
-    restam: number | null;
-    tokens: number;
-  };
 };
 
-function dinheiro(valor: number) {
-  return valor.toLocaleString("pt-BR", { style: "currency", currency: "USD" });
-}
-
 function PainelSaldo({ saldo }: { saldo: SaldoIa | null }) {
-  const google = saldo?.google;
-  const reserva = saldo?.openrouter;
+  const openai = saldo?.openai;
   return (
     <div className="chat-saldo">
       <article>
-        <span>Google · usado</span>
-        <strong>{numeroTokens(google?.pedidos || 0)}</strong>
-        <small>
-          {google ? `restam ${numeroTokens(google.restam)} de ${numeroTokens(google.limite)}` : "carregando"}
-          {google?.tokens ? ` · ${numeroTokens(google.tokens)} tokens` : ""}
-        </small>
+        <span>OpenAI · consultas</span>
+        <strong>{numeroTokens(openai?.pedidos || 0)}</strong>
+        <small>{openai ? `${numeroTokens(openai.tokens)} tokens registrados hoje` : "carregando"}</small>
       </article>
-      {saldo?.openai?.ativo ? (
-        <article>
-          <span>OpenAI · consultas</span>
-          <strong>{numeroTokens(saldo.openai.pedidos)}</strong>
-          <small>{numeroTokens(saldo.openai.tokens)} tokens registrados</small>
-        </article>
-      ) : <article>
-        <span>OpenRouter · ainda temos</span>
-        <strong>{reserva?.restante == null ? "—" : dinheiro(reserva.restante)}</strong>
-        <small>
-          {reserva?.usado == null ? "sem chave" : `${dinheiro(reserva.usado)} usados`}
-          {reserva?.teto != null ? ` de ${dinheiro(reserva.teto)}` : ""}
-          {reserva?.limite != null ? ` · grátis ${numeroTokens(reserva.pedidos)} de ${numeroTokens(reserva.limite)}, restam ${numeroTokens(reserva.restam || 0)}` : ""}
-        </small>
-      </article>}
     </div>
   );
 }
@@ -333,57 +289,84 @@ function rotuloProcedimento({ titulo, versao }: OpcaoProcedimento) {
   return versao ? `${titulo} · versão ${versao}` : titulo;
 }
 
+const semAcentos = (texto: string) => texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
 function OpcoesProcedimentos({ opcoes, bloqueadas, onSelecionar }: {
   opcoes: OpcaoProcedimento[];
   bloqueadas: boolean;
   onSelecionar: (opcao: OpcaoProcedimento) => void;
 }) {
   const limite = 5;
-  const restantes = opcoes.length - limite;
-  const lista = (itens: OpcaoProcedimento[]) => (
-    <ul className="chat-procedimentos-lista" aria-label="Procedimentos disponíveis">
-      {itens.map((opcao) => (
-        <li key={opcao.id}>
-          <button type="button" disabled={bloqueadas} onClick={() => onSelecionar(opcao)}>
-            <span className="chat-procedimento-icone"><Icone nome="fichaProcesso" tamanho={17} /></span>
-            <span className="chat-procedimento-titulo">{opcao.titulo}</span>
-            {opcao.versao && <small>Versão {opcao.versao}</small>}
-            <span className="chat-procedimento-seta" aria-hidden="true" />
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
+  const [todos, setTodos] = useState(false);
+  const [filtro, setFiltro] = useState("");
+  const termo = semAcentos(filtro.trim().toLowerCase());
+  const filtradas = termo ? opcoes.filter((opcao) => semAcentos(opcao.titulo.toLowerCase()).includes(termo)) : opcoes;
+  const visiveis = todos || termo ? filtradas : filtradas.slice(0, limite);
+  const restantes = filtradas.length - visiveis.length;
   return (
     <div className="chat-procedimentos">
-      {lista(opcoes.slice(0, limite))}
-      {restantes > 0 && (
-        <details>
-          <summary>Ver mais {restantes} {restantes === 1 ? "procedimento" : "procedimentos"}</summary>
-          {lista(opcoes.slice(limite))}
-        </details>
+      <div className="chat-procedimentos-topo">
+        <strong>{opcoes.length === 1 ? "1 procedimento" : `${opcoes.length} procedimentos`}</strong>
+        {opcoes.length > limite && (
+          <input type="search" value={filtro} onChange={(evento) => setFiltro(evento.target.value)}
+            placeholder="Filtrar por código ou título" aria-label="Filtrar procedimentos" />
+        )}
+      </div>
+      {visiveis.length ? (
+        <ul className="chat-procedimentos-lista" aria-label="Procedimentos disponíveis">
+          {visiveis.map((opcao) => {
+            const partes = opcao.titulo.match(/^\s*((?:POP|IT|PO)\s*\d+(?:\.\d+)*|\d{2})\s*[-—–]\s*(.+)$/i);
+            return (
+              <li key={opcao.id}>
+                <button type="button" disabled={bloqueadas} onClick={() => onSelecionar(opcao)}>
+                  <span className="chat-procedimento-icone"><Icone nome="fichaProcesso" tamanho={16} /></span>
+                  <span className="chat-procedimento-titulo">
+                    {partes && <span className="chat-procedimento-codigo">{partes[1].toUpperCase()}</span>}
+                    {partes ? partes[2] : opcao.titulo}
+                  </span>
+                  {opcao.versao && <small title={`Versão ${opcao.versao}`}>v{opcao.versao}</small>}
+                  <span className="chat-procedimento-seta" aria-hidden="true" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="chat-procedimentos-vazio">Nenhum procedimento com “{filtro.trim()}”.</p>
+      )}
+      {!termo && filtradas.length > limite && (
+        <button type="button" className="chat-procedimentos-mais" onClick={() => setTodos((atual) => !atual)}>
+          {todos ? "Mostrar menos" : `Ver mais ${restantes} ${restantes === 1 ? "procedimento" : "procedimentos"}`}
+          <span className={`chat-procedimento-seta${todos ? " aberta" : ""}`} aria-hidden="true" />
+        </button>
       )}
     </div>
   );
 }
 
-function CopiarResposta({ copiada, onCopiar }: { copiada: boolean; onCopiar: () => void }) {
-  const rotulo = copiada ? "Copiado" : "Copiar resposta";
+function CopiarMensagem({ copiada, onCopiar, tipo = "resposta" }: { copiada: boolean; onCopiar: () => void; tipo?: "mensagem" | "resposta" }) {
+  const rotulo = copiada ? "Copiado" : `Copiar ${tipo}`;
+  const classe = tipo === "mensagem" ? "chat-acao-mensagem" : "chat-ver-consulta chat-copiar-resposta";
   return (
-    <button type="button" className="chat-ver-consulta chat-copiar-resposta" title={rotulo} aria-label={rotulo} onClick={onCopiar}>
+    <button type="button" className={classe} title={rotulo} aria-label={rotulo} onClick={onCopiar}>
       <IconeAcaoResposta nome={copiada ? "copiado" : "copiar"} />
     </button>
   );
 }
 
 type Mensagem =
-  | { role: "user"; content: string; procedimentos?: boolean; procedimentoId?: string }
+  | { role: "user"; content: string; referenciaPessoal?: ReferenciaPessoal; procedimentos?: boolean; procedimentoId?: string }
   | {
       role: "assistant";
       content: string;
       tool_calls?: ChamadaFerramenta[];
       uso?: UsoTokens;
       duracaoMs?: number;
+      agente?: AgenteIa;
+      gmailArquivoConfirmado?: string;
+      gmailRascunhoConfirmado?: string;
+      lembretePendente?: { pedido: string; compromisso?: string };
+      cotacaoMaritima?: ModeloCotacaoMaritima;
       relatorio?: RelatorioChat;
       detalheNoChat?: boolean;
       log?: LogPdf;
@@ -424,6 +407,7 @@ const SUGESTOES_SETOR: Record<string, { titulo: string; descricao: string; pergu
     { titulo: "Buscar ofertas", descricao: "Consulte a carteira por cliente, origem, destino ou transportadora.", pergunta: "Mostre minhas ofertas registradas no HeadCargo por ordem de proposta mais recente, com rota, transportadora, situação e validade.", icone: "proposta" },
     { titulo: "Ofertas a vencer", descricao: "Veja as ofertas ativas que vencem nos próximos dias.", pergunta: "Quais ofertas ativas da minha carteira vencem hoje ou nos próximos 7 dias?", icone: "prazos" },
     { titulo: "Comparar ofertas", descricao: "Confira taxas em cada moeda, trânsito cotado e free time.", pergunta: "Quero comparar taxas, trânsito, validade e free time de até três ofertas do HeadCargo. Peça os códigos exatos se eu ainda não informei.", icone: "taxasProcesso" },
+    { titulo: "Armadores por rota", descricao: "Encontre armadores e e-mails de cotação no HeadCargo.", pergunta: "Quais armadores já atenderam a rota marítima que eu quero cotar? Peça os portos de origem e destino.", icone: "navio", acaoInteligencia: "armadores_rota" },
     { titulo: "Oferta × embarque", descricao: "Confira divergências de carga, rota e equipamentos.", pergunta: "Compare a oferta com o embarque no HeadCargo. Se eu não informei o processo, pergunte o número.", icone: "divergencias", acaoInteligencia: "oferta_embarque" },
   ],
   inside: SUGESTOES_COMERCIAL,
@@ -748,6 +732,11 @@ const ICONES = {
 } as const;
 
 const RESUMO_ENTRADA = false;
+const PERGUNTAS_RAPIDAS_PESSOAL = [
+  { titulo: "Montar meu dia", pergunta: "Monte meu dia." },
+  { titulo: "Minhas tarefas", pergunta: "Quais são minhas tarefas de trabalho pendentes?" },
+  { titulo: "Resumir e-mails", pergunta: "Resuma meus e-mails de trabalho mais recentes e aponte quais precisam de resposta." },
+] as const;
 const CONTORNO = ["TI", "Monitoramento", "meudia", "ContaIA", "LogProcesso", "Relogiolista", "Rank", "fichaProcesso", "pendencias", "pendenciasInside", "resumoProcesso", "buscarCliente", "proposta", "comissaoMes", "processosCliente", "ouroPrata", "minhasPendencias", "divergencias", "acompanhamentos", "prazos", "oQueMudou", "Processosparados", "painelMes", "graficoLinha", "comissoes", "taxasProcesso", "relatorioTaxas", "relacionamento", "passagens", "filaCe", "filaIm", "ceNaoLiberado", "doProcesso", "camposLivres"] as const;
 
 function textoVisivel(content: string) {
@@ -778,6 +767,8 @@ function Icone({ nome, tamanho = 18 }: { nome: keyof typeof ICONES; tamanho?: nu
 }
 
 const ROTULO_FERRAMENTA: Record<string, string> = {
+  ler_email_para_rascunho: "Lendo o e-mail selecionado…",
+  preparar_rascunho_pessoal: "Guardando o rascunho no Gmail…",
   pricing_headcargo: "Consultando ofertas no HeadCargo",
   buscar_tabelas: "Procurando tabelas",
   listar_colunas: "Lendo colunas da tabela",
@@ -822,6 +813,7 @@ function textoParaIa(conteudo: string) {
   try {
     const dados = JSON.parse(conteudo);
     if (dados.tarefaId) return JSON.stringify({ tarefaId: dados.tarefaId, tarefaEstado: dados.tarefaEstado, texto: String(dados.texto || "").slice(0, 7500) });
+    if (Array.isArray(dados.mensagensGmail)) return JSON.stringify({ mensagensGmail: dados.mensagensGmail, texto: String(dados.texto || "").slice(0, 6200) });
   } catch { /* resultado textual */ }
   const pronto = textoDaConsulta(conteudo) || conteudo;
   if (/```(?:tarefas|gatilhos)\b/i.test(pronto)) return pronto;
@@ -1058,6 +1050,52 @@ function trechoDaPergunta(historico: Mensagem[]): Mensagem[] {
   return historico.slice(inicio);
 }
 
+const ORIENTACAO_LEITURA_GMAIL = "O Google precisa confirmar a permissão de leitura do Gmail para esta conta. Ao autorizar, vou retomar seu pedido.";
+
+function gmailPrecisaAutorizar(item: Mensagem) {
+  if (item.role !== "tool") return;
+  try {
+    const dados = JSON.parse(item.content);
+    if (dados?.gmailPrecisaAutorizar === true) return { duravel: dados.oauthDuravel === true };
+  } catch { /* a ferramenta retornou texto */ }
+}
+
+function rascunhoParaAutorizar(rodada: Mensagem[]) {
+  for (const item of rodada) {
+    if (item.role !== "tool") continue;
+    try {
+      const retorno = JSON.parse(item.content);
+      if (!retorno?.gmailRascunhoAutorizar || rodada.some(msg => msg.role === "assistant" && msg.gmailRascunhoConfirmado === item.tool_call_id)) continue;
+      const chamada = rodada.flatMap(msg => msg.role === "assistant" ? msg.tool_calls ?? [] : [])
+        .find(tool => tool.id === item.tool_call_id && tool.function.name === "preparar_rascunho_pessoal");
+      if (!chamada) continue;
+      const { emailId, texto } = JSON.parse(chamada.function.arguments);
+      if (typeof emailId === "string" && typeof texto === "string") return { id: chamada.id, emailId, texto, duravel: retorno.oauthDuravel === true };
+    } catch { /* resultado de outra ferramenta */ }
+  }
+}
+
+type RegraGmail = { marcador: string; criterios: { from?: string; subject?: string; query?: string }[]; arquivar: boolean };
+type PreviaGmail =
+  | { tipo: "arquivo"; id: string; mensagens: { id: string; assunto: string; de: string }[] }
+  | { tipo: "regra"; id: string; regras: RegraGmail[] };
+
+function previaGmail(item: Mensagem): PreviaGmail | undefined {
+  if (item.role !== "tool") return;
+  try {
+    const dados = JSON.parse(item.content);
+    const arquivo = dados?.gmailArquivo;
+    if (typeof arquivo?.id === "string" && Array.isArray(arquivo.mensagens) && arquivo.mensagens.length) return { ...arquivo, tipo: "arquivo" };
+    const regra = dados?.gmailRegra;
+    if (typeof regra?.id === "string") {
+      const regras: RegraGmail[] = Array.isArray(regra.regras) ? regra.regras : [regra];
+      if (regras.length && regras.every(item => typeof item?.marcador === "string" && Array.isArray(item.criterios))) {
+        return { tipo: "regra", id: regra.id, regras };
+      }
+    }
+  } catch { /* ferramenta sem prévia */ }
+}
+
 function receitaFollowup(pergunta: string): Receita[] | null {
   const texto = textoVisivel(pergunta);
   if (!/follow[\s-]?up/i.test(texto)) return null;
@@ -1171,7 +1209,7 @@ function nomeDoClienteProposta(texto: string) {
 }
 
 function pedeMontarProposta(texto: string) {
-  return /mont[ae].{0,60}proposta|proposta.{0,40}(?:por )?e-?mail|e-?mail.{0,40}proposta/i.test(texto)
+  return !pedeAssuntoFicha(texto) && /mont[ae].{0,60}proposta|proposta.{0,40}(?:por )?e-?mail|e-?mail.{0,40}proposta/i.test(texto)
     && !/qual (?:a|é|e) proposta|oferta do processo/i.test(texto);
 }
 
@@ -1314,7 +1352,23 @@ function respostaProntaDoHistorico(historico: Mensagem[]): string {
   for (let i = trecho.length - 1; i >= 0; i--) {
     const item = trecho[i];
     if (item.role !== "tool") continue;
-    if (!FERRAMENTAS_PRONTAS.has(nomes.get(item.tool_call_id) ?? "")) continue;
+    const nome = nomes.get(item.tool_call_id);
+    if (nome === "inteligencia_maicon") {
+      try {
+        const dados = JSON.parse(item.content);
+        if (dados.acao === "armadores_rota") {
+          const escolhas = (["origem", "destino"] as const).flatMap(campo => {
+            const portos = dados.portos?.[campo] as {rotulo:string}[] | undefined;
+            return portos && portos.length > 1 ? [`Porto de ${campo}`, ...portos.map(porto => `- ${porto.rotulo}`)].join("\n\n") : [];
+          });
+          const consulta = dados.resposta || textoDaConsulta(item.content);
+          const periodo = dados.periodo ? `Histórico do HeadCargo de ${isoParaBr(dados.periodo.de)} a ${isoParaBr(dados.periodo.ate)}.` : "";
+          return [dados.rota ? `**${dados.titulo}**` : "", periodo, consulta, ...escolhas, dados.nota,
+            dados.link ? `[Abrir consulta de armadores](${dados.link})` : ""].filter(Boolean).join("\n\n");
+        }
+      } catch { /* o retorno da Inteligência pode ser um erro em texto */ }
+    }
+    if (!FERRAMENTAS_PRONTAS.has(nome ?? "")) continue;
     const texto = textoDaConsulta(item.content);
     if (texto && !texto.startsWith("Erro:")) return texto;
   }
@@ -1760,12 +1814,19 @@ function sqlSemRepetir(sql: string): string {
 }
 
 function mensagensParaArquivo(lista: Mensagem[]): Mensagem[] {
+  const leiturasDeRascunho = new Set(lista.flatMap(item => item.role === "assistant"
+    ? (item.tool_calls ?? []).filter(chamada => chamada.function.name === "ler_email_para_rascunho").map(chamada => chamada.id) : []));
   return lista.map((mensagem) => {
     if (mensagem.role !== "tool") return mensagem;
+    if (leiturasDeRascunho.has(mensagem.tool_call_id) && !gmailPrecisaAutorizar(mensagem)) {
+      return { ...mensagem, content: "O conteúdo do e-mail foi usado somente na rodada do rascunho." };
+    }
     const textoCompleto = textoDaConsulta(mensagem.content) || mensagem.content;
     if (gatilhosDoTexto(textoCompleto) || projetoTarefasDoTexto(textoCompleto)) return mensagem;
     try {
       const dados = JSON.parse(mensagem.content);
+      if (previaGmail(mensagem)) return mensagem;
+      if (Array.isArray(dados.mensagensGmail)) return { ...mensagem, content: JSON.stringify({ mensagensGmail: dados.mensagensGmail, texto: String(dados.texto || "").slice(0, 2000) }) };
       if (dados.tarefaId) return { ...mensagem, content: JSON.stringify({ tarefaId: dados.tarefaId, tarefaEstado: dados.tarefaEstado, texto: String(dados.texto || "").slice(0, 7500) }) };
     } catch { /* mantém o tratamento das demais ferramentas */ }
     const sql = sqlDoResultado(mensagem.content);
@@ -1859,14 +1920,14 @@ function indiceDaPergunta(lista: Mensagem[], titulo: string) {
 
 function blocosDaConversa(mensagens: Mensagem[]) {
   const chamadas = new Map<string, ChamadaFerramenta>();
-  const blocos: { mensagem: Exclude<Mensagem, { role: "tool" }>; consultas: string[]; linhas: Record<string, unknown>[]; calculos: string; encartes: string[]; agente?: AgenteIa }[] = [];
+  const blocos: { indiceMensagem: number; mensagem: Exclude<Mensagem, { role: "tool" }>; consultas: string[]; linhas: Record<string, unknown>[]; calculos: string; encartes: string[]; agente?: AgenteIa }[] = [];
   let anterior = "";
   let agente: AgenteIa | null = null;
   let pendentes: string[] = [];
   let linhasPendentes: Record<string, unknown>[] = [];
   let calculosPendentes = "";
   let encartesPendentes: string[] = [];
-  for (const mensagem of mensagens) {
+  for (const [indiceMensagem, mensagem] of mensagens.entries()) {
     if (mensagem.role === "assistant") {
       for (const chamada of mensagem.tool_calls ?? []) chamadas.set(chamada.id, chamada);
     }
@@ -1892,12 +1953,13 @@ function blocosDaConversa(mensagens: Mensagem[]) {
     }
     const ultima = pendentes.at(-1);
     blocos.push({
+      indiceMensagem,
       mensagem,
       consultas: mensagem.role === "assistant" && ultima ? [ultima] : [],
       linhas: mensagem.role === "assistant" ? linhasPendentes : [],
       calculos: mensagem.role === "assistant" ? calculosPendentes : "",
       encartes: mensagem.role === "assistant" ? encartesPendentes : [],
-      agente: mensagem.role === "assistant" ? agente ?? undefined : undefined,
+      agente: mensagem.role === "assistant" ? mensagem.agente ?? agente ?? undefined : undefined,
     });
     if (mensagem.role === "assistant") {
       pendentes = [];
@@ -1910,39 +1972,6 @@ function blocosDaConversa(mensagens: Mensagem[]) {
 }
 
 const EXPLORACAO = new Set(["buscar_tabelas", "listar_colunas", "lembrar_preferencia", "esquecer_preferencia", "resultado_atual"]);
-
-function receitasDaConversa(historico: Mensagem[]): Receita[] {
-  let inicio = -1;
-  for (let i = historico.length - 1; i >= 0; i--) {
-    if (historico[i].role === "user") {
-      inicio = i;
-      break;
-    }
-  }
-  const trecho = historico.slice(Math.max(0, inicio + 1));
-  const porId = new Map(trecho.flatMap((mensagem) => (mensagem.role === "tool" ? [[mensagem.tool_call_id, mensagem.content] as const] : [])));
-  const lista: Receita[] = [];
-  for (const mensagem of trecho) {
-    if (mensagem.role !== "assistant") continue;
-    for (const chamada of mensagem.tool_calls ?? []) {
-      if (EXPLORACAO.has(chamada.function.name)) continue;
-      const conteudo = porId.get(chamada.id) ?? "";
-      if (!conteudo || conteudo.startsWith("Erro:")) continue;
-      let args: Record<string, unknown> = {};
-      try {
-        args = JSON.parse(chamada.function.arguments || "{}");
-      } catch {
-        args = {};
-      }
-      if (args.previa) {
-        delete args.previa;
-        if (typeof args.sql === "string") args.sql = sqlAprovadoInteiro(args.sql);
-      }
-      lista.push({ nome: chamada.function.name, args });
-    }
-  }
-  return lista;
-}
 
 function setasDoChat(texto: string) {
   return texto
@@ -2168,6 +2197,7 @@ function abrirLista(texto: string) {
   return texto
     .split("\n")
     .map((linha) => {
+      if (linha.trimStart().startsWith("|")) return linha;
       const achados = [...linha.matchAll(/\b[A-Z]{1,4}\d{2,6}-\d{2}\b/g)];
       if (achados.length < 2) return linha;
       const inicio = achados[0].index ?? 0;
@@ -2568,13 +2598,7 @@ function tipoDoAnexo(nome: string) {
 }
 
 async function arquivoDoAnexo(anexo: AnexoEmail) {
-  let token = "";
-  try {
-    token = (await renovarTokenGmail()) || "";
-  } catch {
-    token = "";
-  }
-  if (!token) throw new Error("Entre com o Google uma vez para baixar os documentos.");
+  const token = lerTokenGmailValido();
   const resp = await fetch("/api/gmail/anexo", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3372,6 +3396,12 @@ function partirResposta(texto: string): PecaResposta[] {
   while (i < linhas.length) {
     const anterior = md[md.length - 1]?.trim() ?? "";
     const atual = linhas[i].trim();
+    if (cabecalhoTabelaMarkdown(atual, linhas[i + 1]).length) {
+      if (anterior) md.push("");
+      md.push(linhas[i]);
+      i += 1;
+      continue;
+    }
     if (anterior.startsWith("|") && atual.includes("|")) {
       const semMarcador = atual.replace(/^[-*]\s+/, "");
       const novaLinha = /^[A-Za-z]{1,4}\d{2,6}-\d{2}\b/.test(semMarcador) || semMarcador.startsWith("|");
@@ -3408,7 +3438,10 @@ function partirResposta(texto: string): PecaResposta[] {
       break;
     }
     const itens = brutos.map((item) => itemDaLista(item.bruto, item.filhos)).filter((item): item is ItemLista => Boolean(item));
-    const vale = itens.length >= 2 || (itens.length === 1 && (brutos[0].filhos.length > 0 || /·|,\s*por\s+/i.test(brutos[0].bruto)));
+    let proxima = i;
+    while (proxima < linhas.length && !linhas[proxima].trim()) proxima++;
+    const segueTabela = proxima < linhas.length && cabecalhoTabelaMarkdown(linhas[proxima], linhas[proxima + 1]).length > 0;
+    const vale = !segueTabela && (itens.length >= 2 || (itens.length === 1 && (brutos[0].filhos.length > 0 || /·|,\s*por\s+/i.test(brutos[0].bruto))));
     if (!vale) {
       for (const item of brutos) md.push(`- ${item.bruto}`, ...item.filhos.map((filho) => `  - ${filho}`));
       continue;
@@ -3433,7 +3466,7 @@ function partirResposta(texto: string): PecaResposta[] {
     const aviso: string[] = [];
     while (i < linhas.length && !linhas[i].trim()) i += 1;
     while (i < linhas.length && linhas[i].trim() && !/^[-*]\s+/.test(linhas[i]) && !/^#{1,6}\s+/.test(linhas[i]) && aviso.length < 2) {
-      if (linhas[i].trim().length > 180) break;
+      if (linhas[i].trim().length > 180 || cabecalhoTabelaMarkdown(linhas[i], linhas[i + 1]).length) break;
       aviso.push(limparMarcacao(linhas[i]));
       i += 1;
     }
@@ -4422,7 +4455,7 @@ function SecaoRelatorioTabela({ secao }: { secao: SecaoRelatorio }) {
   );
 }
 
-type ConversaResumo = { id: string; titulo: string; atualizado: string };
+type ConversaResumo = { id: string; titulo: string; atualizado: string; pessoal?: number };
 
 function saudacaoInicial(nomeCompleto: string, qtd: number | null, area: string) {
   const hora = new Date().getHours();
@@ -4521,6 +4554,7 @@ export function ChatIa({
   permissoes?: {
     admin: boolean;
     chat?: boolean;
+    pessoal?: boolean;
     log: boolean;
     memoria: boolean;
     pendencias: boolean;
@@ -4545,19 +4579,23 @@ export function ChatIa({
     excel: false,
   };
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
+  const [edicaoMensagem, setEdicaoMensagem] = useState<{ indice: number; texto: string; manterReferencia: boolean } | null>(null);
   const [resumoDispensado, setResumoDispensado] = useState(false);
   const [consultaAberta, setConsultaAberta] = useState<number | null>(null);
   const [rotaCheia, setRotaCheia] = useState<string | null>(null);
   const [consultaCopiada, setConsultaCopiada] = useState<number | null>(null);
-  const [respostaCopiada, setRespostaCopiada] = useState<number | null>(null);
+  const [mensagemCopiada, setMensagemCopiada] = useState<number | null>(null);
   const telaCheia = false;
   const [forcarDetalhe, setForcarDetalhe] = useState<Record<number, boolean>>({});
   const [texto, setTexto] = useState("");
+  const selecaoPessoal = useRef<{ inicio: string; referencia: ReferenciaPessoal } | null>(null);
   const [bibliotecaImpressao, setBibliotecaImpressao] = useState<{
     numeroInicial?: string; gerarAviso?: boolean; modoEditor?: boolean;
   } | null>(null);
   const [status, setStatus] = useState("");
   const [ocupado, setOcupado] = useState(false);
+  const [autorizandoGmail, setAutorizandoGmail] = useState(false);
+  const [arquivoGmail, setArquivoGmail] = useState<{ id: string; fase: "pendente" | "autorizar" | "concluido"; duravel?: boolean } | null>(null);
   useEffect(() => {
     if (!ocupado) return;
     const atualizar = (evento: Event) => setStatus(String((evento as CustomEvent<string>).detail || "Executando no HeadCargo…"));
@@ -4576,6 +4614,7 @@ export function ChatIa({
   const focoMensagemRef = useRef<number | null>(null);
   const aberturaConversaRef = useRef<AbortController | null>(null);
   const conversaCarregadaRef = useRef(false);
+  const mensagensCarregadasRef = useRef<Mensagem[] | null>(null);
   const abortarRef = useRef<AbortController | null>(null);
   const canceladoRef = useRef(false);
   const modoRelatorioRef = useRef(false);
@@ -4596,7 +4635,6 @@ export function ChatIa({
     conversas: ConsumoConversa[];
   } | null>(null);
   const [abaConfig, setAbaConfig] = useState<"contas" | "sqlite" | "consumo">("contas");
-  const [iaConsumo, setIaConsumo] = useState<IaConsumo>("openai");
   const [saldoIa, setSaldoIa] = useState<SaldoIa | null>(null);
   const [bancosSqlite, setBancosSqlite] = useState<{ arquivo: string; tabelas: { nome: string; total: number }[] }[]>([]);
   const [arquivoSqlite, setArquivoSqlite] = useState("");
@@ -4611,25 +4649,130 @@ export function ChatIa({
   const [linhaSqlite, setLinhaSqlite] = useState<{ id: number; colunas: string[]; valores: Record<string, string> } | null>(null);
   const [erroSqlite, setErroSqlite] = useState("");
   const [carregandoSqlite, setCarregandoSqlite] = useState(false);
+  const areaQualidade = (admin ? visao : setor) === "qualidade";
   const [abaPrincipal, setAbaPrincipal] = useState<"inicio"|"chat"|"inteligencia">(() =>
-    fixo && window.location.pathname.replace(/\/$/,"") === "/inteligencia" ? "inteligencia" : "inicio");
+    areaQualidade ? "chat" : fixo && window.location.pathname.replace(/\/$/,"") === "/inteligencia" ? "inteligencia" : "inicio");
   const acoesInteligencia = permissoes?.acoesInteligencia ?? [];
   const sugestaoPermitida = (sugestao:{ titulo:string; acaoInteligencia?:string }) =>
     (!sugestao.acaoInteligencia || acoesInteligencia.includes(sugestao.acaoInteligencia)) &&
     (!permissoes?.semComissao || !/comiss/i.test(sugestao.titulo));
   const podeChat = permissoes?.chat !== false;
-  const areaQualidade = (admin ? visao : setor) === "qualidade";
-  const podeImprimir = fixo && podeChat && pode.relatorio;
-  const podeInteligencia = fixo && (acoesInteligencia.length > 0 || podeImprimir);
+  const podePessoal = !areaQualidade && podeChat && permissoes?.pessoal === true;
+  const pessoalAberto = podePessoal && modoPessoal(mensagens);
+  const historicoPessoal = mensagens.some(item => item.role === "user" && agenteDoPedido(item.content) === "pessoal");
+  const [centralNotificacoes, setCentralNotificacoes] = useState<EstadoCentralNotificacoes>(null);
+  const [avisosPessoais, setAvisosPessoais] = useState<{
+    email: string;
+    lembretes: { id: number; titulo: string }[];
+    atualizacoes: { tipo: string; id: number; instante: string }[];
+  } | null>(null);
+  const [avisosEmail, setAvisosEmail] = useState<{ email: string; itens: AvisoEmail[] } | null>(null);
+  const lembretesNotificados = useRef(new Set<string>());
+  useEffect(() => {
+    if (!podePessoal || !email || ocupado) return;
+    const controle = new AbortController();
+    const atualizar = async () => {
+      try {
+        const resposta = await fetch(`${api}/api/pessoal/lembretes`, { signal: controle.signal, cache: "no-store" });
+        if (!resposta.ok) return;
+        const dados = await resposta.json();
+        if (controle.signal.aborted || !Array.isArray(dados.lembretes)) return;
+        const itens: { id: number; titulo: string }[] = dados.lembretes;
+        const atualizacoes: { tipo: string; id: number; instante: string }[] = Array.isArray(dados.avisos) ? dados.avisos : [];
+        setAvisosPessoais({ email, lembretes: itens, atualizacoes });
+        if (!document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
+        const novos = itens.filter(item => !lembretesNotificados.current.has(`${email}:${item.id}`));
+        if (novos.length) {
+          new Notification("Maicon Pessoal", { body: "Você tem tarefas com prazo no Maicon.", icon: logoMaiconPng, tag: "maicon-pessoal-lembretes" });
+          novos.forEach(item => lembretesNotificados.current.add(`${email}:${item.id}`));
+        }
+        const chaves = atualizacoes.map(item => `${email}:${item.tipo}:${item.id}:${item.instante}`).filter(chave => !lembretesNotificados.current.has(chave));
+        if (chaves.length) {
+          new Notification("Maicon Pessoal", { body: "Você tem avisos de rotinas ou acompanhamentos.", icon: logoMaiconPng, tag: "maicon-pessoal-rotinas" });
+          chaves.forEach(chave => lembretesNotificados.current.add(chave));
+        }
+      } catch { /* a próxima atualização tenta novamente */ }
+    };
+    void atualizar();
+    const timer = window.setInterval(() => void atualizar(), 30000);
+    return () => { controle.abort(); window.clearInterval(timer); };
+  }, [api, email, ocupado, podePessoal]);
+  useEffect(() => {
+    if (!podePessoal || !email) return;
+    const chave = `maicon-gmail-vistos:${email}`;
+    const controle = new AbortController();
+    let basePronta = localStorage.getItem(chave) !== null;
+    const vistos = new Set<string>();
+    try {
+      const salvo = JSON.parse(localStorage.getItem(chave) || "[]");
+      if (Array.isArray(salvo)) salvo.forEach(id => { if (typeof id === "string") vistos.add(id); });
+    } catch { basePronta = false; }
+    let emCurso = false;
+    const atualizar = async () => {
+      if (emCurso || controle.signal.aborted) return;
+      emCurso = true;
+      try {
+        const token = lerTokenGmailValido();
+        const resposta = await fetch(`${api}/api/pessoal/emails`, {
+          method: "POST",
+          signal: controle.signal,
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token }),
+        });
+        if (!resposta.ok) return;
+        const dados = await resposta.json();
+        if (controle.signal.aborted || dados.autorizado !== true || !Array.isArray(dados.emails)) return;
+        const emails = dados.emails.filter((item: { id?: unknown }) => item && typeof item.id === "string") as AvisoEmail[];
+        if (!basePronta) {
+          emails.forEach(item => vistos.add(item.id));
+          localStorage.setItem(chave, JSON.stringify([...vistos].slice(-40)));
+          basePronta = true;
+          return;
+        }
+        const novos = emails.filter(item => !vistos.has(item.id));
+        if (!novos.length) return;
+        novos.forEach(item => vistos.add(item.id));
+        localStorage.setItem(chave, JSON.stringify([...vistos].slice(-40)));
+        setAvisosEmail(atual => {
+          const anteriores = atual?.email === email ? atual.itens : [];
+          const ids = new Set(anteriores.map(item => item.id));
+          return { email, itens: [...novos.filter(item => !ids.has(item.id)), ...anteriores].slice(0, 8) };
+        });
+        if ("Notification" in window && Notification.permission === "granted") {
+          const primeiro = novos[0];
+          const nota = new Notification("Maicon Pessoal", {
+            body: novos.length === 1 ? `${primeiro.de}: ${primeiro.assunto}` : `${novos.length} e-mails novos. O mais recente é de ${primeiro.de}: ${primeiro.assunto}`,
+            icon: logoMaiconPng,
+            tag: "maicon-pessoal-email",
+          });
+          nota.onclick = () => {
+            if (!controle.signal.aborted) {
+              window.focus();
+              setEmFundo(false);
+              setCentralNotificacoes({ grupo: "email" });
+            }
+            nota.close();
+          };
+        }
+      } catch { /* a próxima consulta tenta de novo */ }
+      finally { emCurso = false; }
+    };
+    void atualizar();
+    const timer = window.setInterval(() => void atualizar(), 45000);
+    return () => { controle.abort(); window.clearInterval(timer); };
+  }, [api, email, podePessoal]);
+  const podeImprimir = !areaQualidade && fixo && podeChat && pode.relatorio;
+  const podeInteligencia = !areaQualidade && fixo && (acoesInteligencia.length > 0 || podeImprimir);
   const podeCerebro = fixo && permissoes?.verCerebroIa === true && (admin ? visao === "ti" : setor === "ti");
   const [cerebroAberto, setCerebroAberto] = useState(false);
   useEffect(() => {
     if (!podeCerebro) setCerebroAberto(false);
   }, [podeCerebro]);
   const inteligenciaAberta = abaPrincipal === "inteligencia" && podeInteligencia;
-  const inicioAberto = !inteligenciaAberta && (!podeChat || abaPrincipal !== "chat");
+  const inicioAberto = !areaQualidade && !inteligenciaAberta && (!podeChat || abaPrincipal !== "chat");
   function setInicioAberto(abrir: boolean) {
-    setAbaPrincipal(abrir || !podeChat ? "inicio" : "chat");
+    setAbaPrincipal(!areaQualidade && (abrir || !podeChat) ? "inicio" : "chat");
   }
   function abrirVisaoChat(inicio: boolean) {
     setConfigAberta(false);
@@ -4679,20 +4822,22 @@ export function ChatIa({
       setConsultasAbertas(true);
     }
   }, [areaQualidade]);
-  const [lateralRecolhida, setLateralRecolhida] = useState(() => {
-    const preferencia = sessionStorage.getItem("maicon-lateral");
-    return preferencia === null ? window.matchMedia("(max-width: 600px)").matches : preferencia === "1";
-  });
+  const [lateralRecolhida, setLateralRecolhida] = useState(() => sessionStorage.getItem("maicon-lateral") !== "0");
+  const [perfilAberto, setPerfilAberto] = useState(false);
+  const perfilId = useId();
+  const perfilRef = useRef<HTMLDivElement>(null);
+  const perfilBotaoRef = useRef<HTMLButtonElement>(null);
   const [visoesAbertas, setVisoesAbertas] = useState(false);
   const [telaLateral, setTelaLateral] = useState<"menu" | "conversas">("menu");
+  const [tourAberto, setTourAberto] = useState(false);
+  const areaTourRef = useRef<HTMLDivElement>(null);
+  const primeiroTourRef = useRef<{ email: string; api: string; resultado: Promise<boolean>; apresentado: boolean } | null>(null);
   const [filtroConversas, setFiltroConversas] = useState("");
   const [resultadoFiltro, setResultadoFiltro] = useState<{ email: string; termo: string; itens: ConversaResumo[]; falhou?: boolean }>();
   const listaConversasRef = useRef<HTMLUListElement>(null);
   const rolagemConversasRef = useRef(0);
   const filtroConversasRef = useRef<HTMLInputElement>(null);
-  const exibirConversas = !lateralRecolhida && podeChat && telaLateral === "conversas";
-  const [chaves, setChaves] = useState<{ id: string; provedor: string; rotulo: string; final: string }[]>([]);
-  const [novaChave, setNovaChave] = useState({ provedor: "openrouter", rotulo: "", chave: "" });
+  const exibirConversas = !tourAberto && !lateralRecolhida && podeChat && telaLateral === "conversas";
   const [filtroContas, setFiltroContas] = useState("");
   const [contas, setContas] = useState<
     {
@@ -4706,6 +4851,7 @@ export function ChatIa({
       verPendencias: boolean;
       verInteligencia: boolean;
       verChat: boolean;
+      verPessoal: boolean;
       nivelIa?: "personalizado" | "consulta" | "analise" | "bloqueado" | "administrador";
       verConsulta: boolean;
       fazerLog: boolean;
@@ -4847,8 +4993,12 @@ export function ChatIa({
     const painel = mensagensRolagemRef.current;
     const mensagem = painel?.querySelector<HTMLElement>(`#chat-msg-${indice}`);
     if (!painel || !mensagem) return;
-    const superior = mensagem.getBoundingClientRect().top - painel.getBoundingClientRect().top;
-    painel.scrollTo({ top: painel.scrollTop + superior - Math.max(0, (painel.clientHeight - mensagem.offsetHeight) / 2), behavior: "smooth" });
+    const janela = painel.getBoundingClientRect();
+    const alvo = mensagem.getBoundingClientRect();
+    if (alvo.top < janela.top && alvo.bottom > janela.bottom) return;
+    const ajuste = alvo.top < janela.top ? alvo.top - janela.top
+      : Math.max(0, Math.min(alvo.bottom - janela.bottom, alvo.top - janela.top));
+    if (ajuste) painel.scrollTo({ top: painel.scrollTop + ajuste, behavior: "smooth" });
   }
 
   useEffect(() => {
@@ -4867,20 +5017,42 @@ export function ChatIa({
   }, [mensagens, status]);
 
   const abertoRef = useRef(aberto);
-  const [aviso, setAviso] = useState<{ texto: string; erro: boolean } | null>(null);
+  const [aviso, setAviso] = useState<{ email: string; texto: string; erro: boolean } | null>(null);
   const visivel = aberto && !emFundo;
-  const [alertasLog, setAlertasLog] = useState<AlertaCampoLog[]>([]);
+  useEffect(() => {
+    if (!visivel) setPerfilAberto(false);
+  }, [visivel]);
+
+  useEffect(() => {
+    if (!perfilAberto) return;
+    function fecharFora(evento: PointerEvent) {
+      if (evento.target instanceof Node && !perfilRef.current?.contains(evento.target)) setPerfilAberto(false);
+    }
+    document.addEventListener("pointerdown", fecharFora);
+    return () => document.removeEventListener("pointerdown", fecharFora);
+  }, [perfilAberto]);
+
+  function fecharPerfil() {
+    setPerfilAberto(false);
+    perfilBotaoRef.current?.focus();
+  }
+  const { avisos: avisosAcompanhamentos, dispensar: dispensarAvisoAcompanhamento } = useAvisosAcompanhamentos({
+    api, email, ativo: !areaQualidade && (podeChat || pode.pendencias),
+    aoAbrir: () => { setEmFundo(false); onAbrir(); setCentralNotificacoes({ grupo: "acompanhamentos" }); },
+  });
+  const [caixaLog, setCaixaLog] = useState<{ email: string; alertas: AlertaCampoLog[] } | null>(null);
+  const alertasLog = caixaLog?.email === email ? caixaLog.alertas : [];
   const [revisaoAlertasLog, setRevisaoAlertasLog] = useState(0);
 
   useEffect(() => {
-    setAlertasLog([]);
+    setCaixaLog(null);
     if (!visivel || !pode.log || !email) return;
     const controle = new AbortController();
     async function buscar() {
       try {
         const resp = await fetch(`${api}/api/log/alertas`, { signal: controle.signal });
         const dados = await resp.json();
-        if (!controle.signal.aborted && resp.ok && Array.isArray(dados.alertas)) setAlertasLog(dados.alertas);
+        if (!controle.signal.aborted && resp.ok && Array.isArray(dados.alertas)) setCaixaLog({ email, alertas: dados.alertas });
       } catch { /* uma indisponibilidade temporária é reavaliada no próximo intervalo */ }
     }
     void buscar();
@@ -4890,15 +5062,46 @@ export function ChatIa({
 
   useEffect(() => {
     abertoRef.current = visivel;
-    if (visivel) setAviso(null);
+    if (!visivel) setTourAberto(false);
   }, [visivel]);
+
+  useEffect(() => {
+    setCentralNotificacoes(null);
+    setTourAberto(false);
+  }, [email]);
+
+  useEffect(() => {
+    if (!fixo || !visivel || !acessoConfirmado || !email) return;
+    if (primeiroTourRef.current?.email !== email || primeiroTourRef.current.api !== api) {
+      const resultado = fetch(`${api}/api/tour/primeiro-acesso`, { method: "POST", cache: "no-store" })
+        .then(async resposta => resposta.ok && (await resposta.json()).abrir === true)
+        .catch(() => false);
+      primeiroTourRef.current = { email, api, resultado, apresentado: false };
+    }
+    const pedido = primeiroTourRef.current;
+    let ativo = true;
+    void pedido.resultado.then(abrir => {
+      if (!ativo || !abrir || pedido.apresentado) return;
+      pedido.apresentado = true;
+      setTourAberto(true);
+    });
+    return () => { ativo = false; };
+  }, [fixo, visivel, acessoConfirmado, api, email]);
+
+  function abrirTour() {
+    const pedido = primeiroTourRef.current;
+    if (pedido?.email === email) pedido.apresentado = true;
+    setTourAberto(true);
+  }
 
   function avisarConclusao(texto: string, comErro: boolean) {
     const resumo = texto.replace(/```[\s\S]*?```/g, " ").replace(/[#*`>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 160);
     const pip = pipRef.current;
     const naJanelaPequena = Boolean(pip && !pip.closed && pip.document.hasFocus());
     const naIa = !document.hidden && document.hasFocus();
-    if (!abertoRef.current) setAviso({ texto: resumo || "Consulta concluída.", erro: comErro });
+    if (!abertoRef.current || (!naIa && !naJanelaPequena)) {
+      setAviso({ email, texto: resumo || "Consulta concluída.", erro: comErro });
+    }
     if (naIa || naJanelaPequena || !("Notification" in window) || Notification.permission !== "granted") return;
     const nota = new Notification(comErro ? "Maicon AI: a consulta falhou" : "Maicon AI: resposta pronta", {
       body: resumo || "A consulta terminou.",
@@ -4909,12 +5112,16 @@ export function ChatIa({
       window.focus();
       setEmFundo(false);
       onAbrir();
+      setCentralNotificacoes({ grupo: "consulta" });
       nota.close();
     };
   }
 
   function novaConversa() {
     aberturaConversaRef.current?.abort();
+    setEdicaoMensagem(null);
+    setAviso(null);
+    selecaoPessoal.current = null;
     setResumoDispensado(false);
     focoMensagemRef.current = null;
     modoRelatorioRef.current = false;
@@ -4932,7 +5139,7 @@ export function ChatIa({
     setConsultaAberta(null);
     setMemoriaAberta(false);
     setConfigAberta(false);
-    if (!email) return;
+    if (!email || areaQualidade) return;
     void (async () => {
       try {
         const resp = await fetch(`${api}/api/inicio`);
@@ -4942,6 +5149,137 @@ export function ChatIa({
         /* a lista tenta de novo na próxima conversa */
       }
     })();
+  }
+
+  function abrirPessoal(pedido = "Maicon Pessoal") {
+    if (ocupado || !podePessoal) return;
+    if (modoPessoal(mensagens) && !conversaDeRef.current && pedido === "Maicon Pessoal") {
+      abrirVisaoChat(false);
+      window.requestAnimationFrame(() => entradaRef.current?.focus());
+      return;
+    }
+    setTelaLateral("menu");
+    novaConversa();
+    void enviar(pedido, undefined, false, undefined, true);
+    window.requestAnimationFrame(() => entradaRef.current?.focus());
+  }
+
+  async function abrirCotacaoMaritima(pedido: PedidoCotacaoMaritima) {
+    if (!podeChat || ocupado) return;
+    const cotacao = montarModeloCotacaoMaritima(pedido);
+    const pergunta = `Prepare uma cotação para ${cotacao.armador} na rota ${pedido.rota.origem} → ${pedido.rota.destino}.`;
+    const mensagensDaCotacao: Mensagem[] = [
+      { role: "user", content: pergunta },
+      { role: "assistant", content: `${cotacao.assunto}\n\n${cotacao.corpo}`, cotacaoMaritima: cotacao },
+    ];
+    novaConversa();
+    abrirVisaoChat(false);
+    setTexto("");
+    setErro("");
+    setMensagens(mensagensDaCotacao);
+    if (!email) return;
+
+    setOcupado(true);
+    setStatus("Salvando cotação…");
+    try {
+      await garantirConversa(pergunta);
+      const id = conversaIdRef.current;
+      if (!id) throw new Error("Não consegui salvar o histórico da cotação.");
+      await gravarConversa(id, mensagensDaCotacao);
+      void atualizarConversas();
+    } catch {
+      setErro("O modelo está disponível no chat. Não consegui salvar o histórico da cotação.");
+    } finally {
+      setOcupado(false);
+      setStatus("");
+    }
+  }
+
+  async function continuarComGmail() {
+    const rodada = trechoDaPergunta(mensagens);
+    const pedido = rodada[0];
+    if (pedido?.role !== "user" || ocupado || autorizandoGmail || (!podePessoal && modoPessoal(mensagens))) return;
+    const conversa = conversaIdRef.current;
+    setAutorizandoGmail(true);
+    setErro("");
+    try {
+      await autorizarLeituraGmail(rodada.some(item => gmailPrecisaAutorizar(item)?.duravel));
+      if (conversaIdRef.current === conversa && !conversaDeRef.current) await enviar(pedido.content, null, false, undefined, false, pedido.referenciaPessoal, { inicio: mensagens.length - rodada.length });
+    } catch (erro) {
+      setErro(erro instanceof Error ? erro.message : "Não consegui autorizar a leitura do Gmail.");
+    } finally {
+      setAutorizandoGmail(false);
+    }
+  }
+
+  async function autorizarRascunhoGmail(pedido: NonNullable<ReturnType<typeof rascunhoParaAutorizar>>) {
+    if (!podePessoal || ocupado || autorizandoGmail || conversaDeRef.current) return;
+    const conversa = conversaIdRef.current;
+    setAutorizandoGmail(true);
+    setErro("");
+    try {
+      const token = await autorizarArquivoGmail(pedido.duravel);
+      if (conversaIdRef.current !== conversa || conversaDeRef.current) return;
+      const resposta = await fetch(`${api}/api/pessoal`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ acao: "rascunho", emailId: pedido.emailId, texto: pedido.texto, ...(token ? { token } : {}) }),
+      });
+      const dados = await resposta.json().catch(() => ({}));
+      if (!resposta.ok || typeof dados.rascunho?.link !== "string") throw new Error(dados.erro || "O Gmail não confirmou o rascunho.");
+      if (conversaIdRef.current === conversa) setMensagens(atuais => [...atuais, { role: "assistant", agente: "pessoal", gmailRascunhoConfirmado: pedido.id,
+        content: `Guardei o rascunho. [Abrir rascunhos no Gmail](${dados.rascunho.link}).` }]);
+    } catch (falha) {
+      if (conversaIdRef.current === conversa) setErro(falha instanceof Error ? falha.message : "Não consegui guardar o rascunho.");
+    } finally { setAutorizandoGmail(false); }
+  }
+
+  async function confirmarNoGmail(previa: PreviaGmail, autorizar = false) {
+    if (!podePessoal || ocupado || arquivoGmail?.fase === "pendente" || conversaDeRef.current) return;
+    const conversa = conversaIdRef.current;
+    const regra = previa.tipo === "regra";
+    const precisaAutorizacao = regra ? "gmail_settings_required" : "gmail_modify_required";
+    const duravel = arquivoGmail?.id === previa.id && arquivoGmail.duravel === true;
+    setArquivoGmail({ id: previa.id, fase: "pendente" });
+    setErro("");
+    try {
+      const confirmar = async (token?: string) => {
+        if (conversaIdRef.current !== conversa || conversaDeRef.current) return;
+        const resposta = await fetch(`${api}/api/pessoal/gmail/${previa.tipo}`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ previa: previa.id, ...(token ? { token } : {}) }),
+        });
+        return { ok: resposta.ok, dados: await resposta.json().catch(() => ({})) };
+      };
+      const token = autorizar ? await autorizarArquivoGmail(duravel, regra) : undefined;
+      let retorno = await confirmar(token);
+      if (!autorizar && retorno?.dados.code === precisaAutorizacao && !retorno.dados.oauthDuravel) {
+        const daAba = lerTokenGmailValido();
+        if (daAba) retorno = await confirmar(daAba);
+      }
+      if (!retorno) {
+        setArquivoGmail(null);
+        return;
+      }
+      const { ok, dados } = retorno;
+      if (dados.code === precisaAutorizacao) {
+        await prepararLoginGoogle();
+        setArquivoGmail({ id: previa.id, fase: "autorizar", duravel: dados.oauthDuravel === true });
+        return;
+      }
+      const marcadores: string[] = Array.isArray(dados.marcadores) ? dados.marcadores : typeof dados.marcador === "string" ? [dados.marcador] : [];
+      if (!ok || (regra ? !marcadores.length : typeof dados.arquivadas !== "number")) throw new Error(dados.erro || "O Gmail não confirmou a alteração.");
+      setArquivoGmail({ id: previa.id, fase: "concluido" });
+      if (conversaIdRef.current === conversa) {
+        const content = regra
+          ? dados.total ? (dados.criados ? `Criei ${dados.criados === 1 ? "1 filtro" : `${dados.criados} filtros`} para novas mensagens no Gmail.` : "Os filtros já estavam configurados no Gmail.")
+            : `${marcadores.length === 1 ? "Marcador disponível no Gmail" : "Marcadores disponíveis no Gmail"}: ${marcadores.join(", ")}.`
+          : dados.arquivadas === 1 ? "Arquivei 1 mensagem no Gmail." : `Arquivei ${dados.arquivadas} mensagens no Gmail.`;
+        setMensagens(atuais => [...atuais, { role: "assistant", agente: "pessoal", gmailArquivoConfirmado: previa.id, content }]);
+      }
+    } catch (erro) {
+      setArquivoGmail(autorizar ? { id: previa.id, fase: "autorizar", duravel } : null);
+      if (conversaIdRef.current === conversa) setErro(erro instanceof Error ? erro.message : "Não consegui concluir a alteração no Gmail.");
+    }
   }
 
   function cancelarConsulta() {
@@ -5066,7 +5404,7 @@ export function ChatIa({
     const visiveis: { classe: string; texto: string; indice: number }[] = [];
     mensagens.forEach((item, indice) => {
       if (item.role === "tool" || !("content" in item)) return;
-      const bruto = textoVisivel(item.content);
+      const bruto = textoVisivel(historicoPessoal ? ocultarIdsPessoais(item.content) : item.content);
       const texto = item.role === "user" ? textoMini(bruto) : item.procedimentos
         ? `<div class="procedimento">${escapar(item.content)}</div>${item.opcoesProcedimentos?.map((opcao) =>
           `<button type="button" data-pergunta="${escapar(opcao.titulo)}" data-procedimento="${escapar(opcao.id)}"${ocupado || conversaDe ? " disabled" : ""}>${escapar(rotuloProcedimento(opcao))}</button>`).join("") ?? ""}`
@@ -5083,7 +5421,9 @@ export function ChatIa({
     const campo = janela.document.getElementById("campo") as HTMLTextAreaElement | null;
     if (campo) campo.placeholder = areaQualidade ? "Digite o código, título ou assunto do procedimento…" : "Pergunte sobre um processo…";
     lista.scrollTop = lista.scrollHeight;
-    if (chips) {
+    const consultas = chips?.closest("section");
+    if (consultas) consultas.hidden = pessoalAberto;
+    if (chips && !pessoalAberto) {
       const area = admin ? (visao === "inside" ? "comercial" : visao === "tudo" ? "gerencia" : visao) : setor;
       const base = SUGESTOES_SETOR[area] ?? (pode.log ? SUGESTOES : SUGESTOES.filter((s) => s.titulo === "Cliente do processo"));
       const processo = painel?.processos?.find((item) => item.processo && !/TESTE|DEMU/i.test(item.processo))?.processo ?? "";
@@ -5258,7 +5598,7 @@ export function ChatIa({
     const janela = pipRef.current;
     if (!janela || janela.closed) return;
     pintarMiniChat(janela);
-  }, [mensagens, ocupado, visao, setor, admin, modalidade, painel]);
+  }, [mensagens, ocupado, visao, setor, admin, modalidade, painel, pessoalAberto]);
 
   useEffect(() => {
     const janela = pipRef.current;
@@ -5288,13 +5628,14 @@ export function ChatIa({
     }
   }
 
-  async function copiarResposta(texto: string, indice: number) {
+  async function copiarMensagem(texto: string, indice: number, tipo: "mensagem" | "resposta" = "resposta") {
     try {
-      await navigator.clipboard.writeText(formatarDatasNoTexto(semMençãoPdf(respostaSemPayload(texto))).trim());
-      setRespostaCopiada(indice);
-      window.setTimeout(() => setRespostaCopiada((atual) => (atual === indice ? null : atual)), 1600);
+      const conteudo = tipo === "mensagem" ? texto : formatarDatasNoTexto(semMençãoPdf(respostaSemPayload(texto))).trim();
+      await navigator.clipboard.writeText(conteudo);
+      setMensagemCopiada(indice);
+      window.setTimeout(() => setMensagemCopiada((atual) => (atual === indice ? null : atual)), 1600);
     } catch {
-      setErro("Não foi possível copiar a resposta.");
+      setErro(`Não foi possível copiar a ${tipo}.`);
     }
   }
 
@@ -5341,15 +5682,24 @@ export function ChatIa({
   useEffect(() => {
     void atualizarConversas();
     return () => aberturaConversaRef.current?.abort();
-  }, [email, api]);
+  }, [email, api, podePessoal]);
+
+  useEffect(() => {
+    if (!podePessoal && !ocupado && mensagens.some(item => item.role === "user" && agenteDoPedido(item.content) === "pessoal")) {
+      setAvisosPessoais(null);
+      setArquivoGmail(null);
+      novaConversa();
+    }
+  }, [podePessoal, ocupado, mensagens]);
 
   const termoConversas = filtroConversas.trim();
   const buscaNoHistorico = termoConversas.length >= 2 && Boolean(email);
   const resultadoAtual = resultadoFiltro?.email === email && resultadoFiltro.termo === termoConversas ? resultadoFiltro : undefined;
+  const conversasDaConta = conversas.filter(item => podePessoal || !item.pessoal);
   const conversasVisiveis = termoConversas ? [...new Map([
     ...(resultadoAtual?.itens ?? []),
-    ...conversas.filter((item) => semAcento(item.titulo).includes(semAcento(termoConversas))),
-  ].map((item) => [item.id, item])).values()].sort((a, b) => b.atualizado.localeCompare(a.atualizado)) : conversas;
+    ...conversasDaConta.filter((item) => semAcento(item.titulo).includes(semAcento(termoConversas))),
+  ].filter(item => podePessoal || !item.pessoal).map((item) => [item.id, item])).values()].sort((a, b) => b.atualizado.localeCompare(a.atualizado)) : conversasDaConta;
 
   function atualizarFiltroConversas(valor: string) {
     if (valor.trim() !== termoConversas) {
@@ -5378,10 +5728,10 @@ export function ChatIa({
       }
     }, 220);
     return () => { window.clearTimeout(timer); controle.abort(); };
-  }, [api, email, exibirConversas, termoConversas, buscaNoHistorico, visivel, conversas]);
+  }, [api, email, exibirConversas, termoConversas, buscaNoHistorico, visivel, conversas, podePessoal]);
 
   useEffect(() => {
-    if (!email) return;
+    if (!email || areaQualidade) return;
     let ativo = true;
     void (async () => {
       try {
@@ -5395,10 +5745,10 @@ export function ChatIa({
     return () => {
       ativo = false;
     };
-  }, [email, nome, api]);
+  }, [email, nome, api, areaQualidade]);
 
   useEffect(() => {
-    if (!RESUMO_ENTRADA || !email || mensagens.length) return;
+    if (!RESUMO_ENTRADA || !email || mensagens.length || areaQualidade) return;
     const dia = new Date().toISOString().slice(0, 10);
     const chave = `maicon-entrada:${email}:${dia}`;
     if (sessionStorage.getItem(chave)) return;
@@ -5409,7 +5759,7 @@ export function ChatIa({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            token: await renovarTokenGmail(),
+            token: lerTokenGmailValido(),
             email,
             nome,
             visao: admin ? visao : setor,
@@ -5428,19 +5778,20 @@ export function ChatIa({
     return () => {
       ativo = false;
     };
-  }, [email, mensagens.length, api, nome, admin, visao, setor]);
+  }, [email, mensagens.length, api, nome, admin, visao, setor, areaQualidade]);
 
   useEffect(() => {
-    if (!email || !conversaId || ocupado) return;
+    if (!email || !conversaId || ocupado || mensagens === mensagensCarregadasRef.current) return;
     const timer = window.setTimeout(() => {
+      if (conversaIdRef.current !== conversaId) return;
       void gravarConversa(conversaId, mensagens).then(() => atualizarConversas()).catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
   }, [mensagens, conversaId, ocupado, email, api]);
 
   useEffect(() => {
-    if (configAberta && admin) void carregarConsumo(iaConsumo);
-  }, [configAberta, admin, email, api, iaConsumo]);
+    if (configAberta && admin) void carregarConsumo();
+  }, [configAberta, admin, email, api]);
 
   useEffect(() => {
     if (!admin || !email || !configAberta || abaConfig !== "consumo") return;
@@ -5449,7 +5800,7 @@ export function ChatIa({
       void fetch(`${api}/api/ia/saldo`)
         .then((resp) => (resp.ok ? resp.json() : null))
         .then((dados) => {
-          if (ativo && dados?.google) setSaldoIa(dados);
+          if (ativo && dados?.openai) setSaldoIa(dados);
         })
         .catch(() => {});
     };
@@ -5461,9 +5812,9 @@ export function ChatIa({
     };
   }, [admin, email, api, ocupado, configAberta, abaConfig]);
 
-  async function carregarConsumo(modelo: IaConsumo = iaConsumo) {
+  async function carregarConsumo() {
     if (!email || !admin) return;
-    const resp = await fetch(`${api}/api/ia/consumo?modelo=${modelo}`);
+    const resp = await fetch(`${api}/api/ia/consumo?modelo=openai`);
     const dados = await resp.json().catch(() => null);
     if (resp.ok && dados && typeof dados.total === "number") {
       setConsumoIa({ ...dados, conversas: Array.isArray(dados.conversas) ? dados.conversas : [] });
@@ -5545,13 +5896,6 @@ export function ChatIa({
     } else setErro(dados.erro || "Não salvou a conta.");
   }
 
-  async function carregarChaves() {
-    if (!email) return;
-    const resp = await fetch(`${api}/api/chaves?email=${encodeURIComponent(email)}`);
-    const dados = await resp.json();
-    if (resp.ok && Array.isArray(dados.chaves)) setChaves(dados.chaves);
-  }
-
   async function carregarSqlite(arquivo = arquivoSqlite, tabela = tabelaSqlite, pagina = 1) {
     if (!email || !admin) return;
     setCarregandoSqlite(true);
@@ -5606,30 +5950,6 @@ export function ChatIa({
     setLinhaSqlite({ id, colunas: dados.colunas ?? [], valores: dados.valores ?? {} });
   }
 
-  async function salvarChave() {
-    if (!email || !novaChave.chave.trim()) return;
-    const resp = await fetch(`${api}/api/chaves`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, ...novaChave }),
-    });
-    const dados = await resp.json();
-    if (!resp.ok) {
-      setErro(dados.erro || "Não salvou a chave.");
-      return;
-    }
-    setChaves(dados.chaves ?? []);
-    setNovaChave({ provedor: novaChave.provedor, rotulo: "", chave: "" });
-    setErro("");
-  }
-
-  async function removerChave(id: string) {
-    if (!email) return;
-    const resp = await fetch(`${api}/api/chaves/${id}?email=${encodeURIComponent(email)}`, { method: "DELETE" });
-    const dados = await resp.json();
-    if (resp.ok) setChaves(dados.chaves ?? []);
-  }
-
   async function excluirConversa(id: string) {
     if (!email || ocupado) return;
     const resp = await fetch(`${api}/api/conversas/${id}?email=${encodeURIComponent(email)}`, { method: "DELETE" });
@@ -5677,6 +5997,8 @@ export function ChatIa({
     }
     if (controle.signal.aborted) return;
     const lista = Array.isArray(dados.mensagens) ? dados.mensagens : [];
+    setEdicaoMensagem(null);
+    selecaoPessoal.current = null;
     const alheia = Boolean(dados.somenteLeitura);
     conversaDeRef.current = alheia ? String(dados.email || "") : "";
     setConversaDe(conversaDeRef.current);
@@ -5692,6 +6014,7 @@ export function ChatIa({
     const indice = titulo ? indiceDaPergunta(lista, titulo) : -1;
     focoMensagemRef.current = indice >= 0 ? indice : null;
     conversaCarregadaRef.current = true;
+    mensagensCarregadasRef.current = lista;
     setBuscaAlvo(null);
     setMensagens(lista);
     setInicioAberto(false);
@@ -5702,7 +6025,7 @@ export function ChatIa({
     modoRelatorioRef.current = false;
   }
 
-  async function garantirConversa(titulo: string, sinal?: AbortSignal) {
+  async function garantirConversa(titulo: string, sinal?: AbortSignal, pessoal = false) {
     if (!email || conversaIdRef.current) return;
     const prazo = AbortSignal.timeout(8000);
     const resp = await fetch(`${api}/api/conversas`, {
@@ -5712,26 +6035,34 @@ export function ChatIa({
       signal: sinal ? AbortSignal.any([sinal, prazo]) : prazo,
     });
     const dados = await resp.json().catch(() => ({}));
-    if (!resp.ok || !dados.id) return;
+    if (!resp.ok || !dados.id) {
+      if (pessoal) throw new Error(dados.erro || "Não consegui criar o histórico pessoal no servidor.");
+      return;
+    }
     conversaIdRef.current = dados.id;
     sessionStorage.setItem("maicon-conversa-id", dados.id);
     setConversaId(dados.id);
   }
 
-  async function gravarConversa(id: string, lista: Mensagem[], tentativa = 0) {
+  async function gravarConversa(id: string, lista: Mensagem[], preservarAnterior = false, tentativa = 0) {
     if (!email || !id || !lista.some((item) => item.role === "user")) return;
     const titulo = lista.find((item) => item.role === "user" && "content" in item)?.content?.slice(0, 80) || "Nova conversa";
     const resp = await fetch(`${api}/api/conversas/${id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, titulo, visao: admin ? visao : setor, mensagens: mensagensParaArquivo(lista) }),
+      body: JSON.stringify({ email, titulo, visao: admin ? visao : setor, mensagens: mensagensParaArquivo(lista), ...(preservarAnterior ? { preservarAnterior } : {}) }),
+      signal: preservarAnterior ? AbortSignal.timeout(8000) : undefined,
     });
-    if (resp.status === 404 && tentativa < 1) {
+    if (resp.status === 404 && !preservarAnterior && tentativa < 1 && conversaIdRef.current === id) {
       conversaIdRef.current = null;
       setConversaId(null);
       sessionStorage.removeItem("maicon-conversa-id");
       await garantirConversa(titulo);
-      if (conversaIdRef.current) await gravarConversa(conversaIdRef.current, lista, tentativa + 1);
+      if (conversaIdRef.current) return gravarConversa(conversaIdRef.current, lista, false, tentativa + 1);
+    }
+    if (!resp.ok) {
+      const dados = await resp.json().catch(() => ({}));
+      throw new Error(dados.erro || "Não consegui salvar a conversa no servidor.");
     }
   }
 
@@ -5748,13 +6079,47 @@ export function ChatIa({
     setBibliotecaImpressao({ modoEditor: true });
   }
 
-  async function enviar(conteudo: string, receitaPronta?: Receita[] | null, relatorioSolicitado = false, procedimento?: { id?: string }) {
-    if (!podeChat || !conteudo.trim() || ocupado || conversaDeRef.current) return;
+  function enviarTexto() {
+    const selecao = selecaoPessoal.current;
+    void enviar(texto, null, false, undefined, false, selecao && texto.startsWith(selecao.inicio) ? selecao.referencia : undefined);
+  }
+
+  function reenviarMensagemEditada() {
+    if (!edicaoMensagem || ocupado || autorizandoGmail) return;
+    const { indice, texto: rascunho, manterReferencia } = edicaoMensagem;
+    const original = mensagens[indice];
+    if (original?.role !== "user" || !rascunho.trim()) return;
+    const antes = mensagens.slice(0, indice);
+    const ajustado = rascunho.trim();
+    const mantemPessoal = modoPessoal([...antes, original]) && !modoPessoal([...antes, { role: "user", content: ajustado }]);
+    const textoOriginal = textoVisivel(original.content);
+    const conteudo = `${mantemPessoal && !agenteDoPedido(ajustado) ? "Maicon Pessoal: " : ""}${ajustado}${original.content.slice(textoOriginal.length)}`;
+    const procedimento = original.procedimentos ? { id: original.procedimentoId } : undefined;
+    void enviar(conteudo, null, false, procedimento, false, manterReferencia ? original.referenciaPessoal : undefined, { inicio: indice, editar: true });
+  }
+
+  function cancelarEdicaoMensagem(indiceBloco: number) {
+    setEdicaoMensagem(null);
+    requestAnimationFrame(() => mensagensRolagemRef.current?.querySelector<HTMLButtonElement>(
+      `#chat-msg-${indiceBloco} .chat-editar-mensagem-botao`,
+    )?.focus({ preventScroll: true }));
+  }
+
+  async function enviar(conteudo: string, receitaPronta?: Receita[] | null, relatorioSolicitado = false, procedimento?: { id?: string }, novoPessoal = false, referenciaPessoal?: ReferenciaPessoal, retomar?: { inicio: number; editar?: true }) {
+    if (!podeChat || !conteudo.trim() || ocupado || arquivoGmail?.fase === "pendente" || conversaDeRef.current) return;
     const comando = semAcento(conteudo.trim());
-    const consultaProcedimentos = areaQualidade || Boolean(procedimento) || agenteDoPedido(conteudo) === "qualidade";
-    const perguntaAnterior = mensagens.filter(item => item.role === "user" && !pedidoInterno(item.content)).at(-1)?.content;
+    const baseMensagens = novoPessoal ? [] : mensagens.slice(0, retomar?.inicio ?? mensagens.length);
+    const preservarAnterior = Boolean(retomar?.editar && mensagens.slice(retomar.inicio + 1)
+      .some(item => item.role === "user" && !pedidoInterno(item.content)));
+    const pessoal = modoPessoal([...baseMensagens, { role: "user", content: conteudo }]);
+    if (pessoal && !podePessoal) {
+      setErro("Seu acesso não permite usar o Maicon Pessoal.");
+      return;
+    }
+    const consultaProcedimentos = !pessoal && (areaQualidade || Boolean(procedimento) || agenteDoPedido(conteudo) === "qualidade");
+    const perguntaAnterior = baseMensagens.filter(item => item.role === "user" && !pedidoInterno(item.content)).at(-1)?.content;
     const pedeEditor = /^(?:(?:abra|abrir|mostrar|mostre) (?:o )?)?editor de modelos (?:de )?(?:pdf|impressao)\b/.test(comando);
-    if (pedeEditor && !consultaProcedimentos) {
+    if (pedeEditor && !consultaProcedimentos && !pessoal && !retomar?.editar) {
       setTexto("");
       setErro(permissoes?.editarModelosPdf ? "" : "A edição de modelos é exclusiva do TI.");
       abrirEditorPdf();
@@ -5763,7 +6128,7 @@ export function ChatIa({
     const pedeBiblioteca = /^(?:(?:abra|abrir|mostre|mostrar|liste|listar|quero ver) (?:os |a )?)?(?:biblioteca de )?modelos? de impressao\b/.test(comando);
     const pedeAviso = /\baviso de chegada\b/.test(comando) &&
       /^(?:aviso de chegada\b|(?:(?:por favor[, ]+|pode |consegue )?)(?:gere|gerar|emita|emitir|imprima|imprimir|baixe|baixar|crie|criar|faca|fazer|quero)\b)/.test(comando);
-    if ((pedeBiblioteca || pedeAviso) && !consultaProcedimentos) {
+    if ((pedeBiblioteca || pedeAviso) && !consultaProcedimentos && !pessoal && !retomar?.editar) {
       setTexto("");
       if (!podeImprimir) {
         setErro("Seu acesso não permite gerar relatórios.");
@@ -5778,12 +6143,16 @@ export function ChatIa({
     if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
     setInicioAberto(false);
     setConsultasAbertas(false);
-    setTexto("");
+    if (!retomar?.editar) {
+      selecaoPessoal.current = null;
+      setTexto("");
+    }
     setErro("");
     if (!consultaProcedimentos && /^pedir relat[oó]rio/i.test(conteudo.trim()) && !pode.relatorio) {
       setErro("Seu acesso não permite ver nem extrair relatórios.");
       return;
     }
+    setAviso(null);
     setOcupado(true);
     canceladoRef.current = false;
     const controle = new AbortController();
@@ -5799,28 +6168,42 @@ export function ChatIa({
     const inicioConsulta = performance.now();
     const duracaoConsulta = () => Math.max(1, Math.round(performance.now() - inicioConsulta));
     const pergunta = conteudo.trim();
-    const aprovando = /^a primeira linha est[aá] certa\.\s*pode trazer o restante\.?$/i.test(pergunta);
+    const aprovando = !retomar?.editar && /^a primeira linha est[aá] certa\.\s*pode trazer o restante\.?$/i.test(pergunta);
+    if (retomar?.editar) {
+      setConsultaAberta(null);
+      setBuscaAlvo(null);
+      apresentacaoRef.current = false;
+    }
     if (!aprovando) {
       consultaTotalRef.current = "";
-      const rodadaAnterior = trechoDaPergunta(mensagens);
+      const rodadaAnterior = trechoDaPergunta(baseMensagens);
       const ultima = rodadaAnterior.at(-1);
-      const completandoPedidoDeRelatorio = modoRelatorioRef.current && ultima?.role === "assistant"
+      const completandoPedidoDeRelatorio = !retomar?.editar && modoRelatorioRef.current && ultima?.role === "assistant"
         && /\?\s*$/.test(ultima.content) && !rodadaAnterior.some(item => item.role === "tool");
       modoRelatorioRef.current = completandoPedidoDeRelatorio || relatorioSolicitado
         || /^(?:pedir|gere|gerar|monte|montar|fa[çc]a|fazer|quero) (?:um |o )?relat[oó]rio\b/i.test(pergunta);
     }
     const previaSolicitada = /^(?:(?:(?:me )?(?:mostre|traga|mande)|quero(?: ver)?)\s+(?:(?:uma|a)\s+)?|uma\s+)?(?:amostra|pr[eé]via|primeira linha)\b/i.test(pergunta);
-    const mostrarPrevia = !consultaTotalRef.current && (modoRelatorioRef.current || previaSolicitada)
-      && !pedeGraficoFaturas(assuntoDaPergunta(pergunta, mensagens));
-    const completo = pediuNoChat(pergunta);
+    if (pessoal) {
+      modoRelatorioRef.current = false;
+      apresentacaoRef.current = false;
+    }
+    const mostrarPrevia = !pessoal && !consultaTotalRef.current && (modoRelatorioRef.current || previaSolicitada)
+      && !pedeGraficoFaturas(assuntoDaPergunta(pergunta, baseMensagens));
+    const completo = !pessoal && pediuNoChat(pergunta);
     const secoesDaPergunta: SecaoRelatorio[] = [];
     let logDaPergunta: LogPdf | null = null;
     const comeco = apresentacaoRef.current && pergunta.startsWith("Sou novo por aqui");
     let historico: Mensagem[] = [
-      ...(comeco ? [] : mensagens),
-      { role: "user", content: pergunta, ...(consultaProcedimentos ? { procedimentos: true, procedimentoId: procedimento?.id } : {}) },
+      ...(comeco ? [] : baseMensagens),
+      { role: "user", content: pergunta, ...(pessoal && referenciaPessoal ? { referenciaPessoal } : {}),
+        ...(consultaProcedimentos ? { procedimentos: true, procedimentoId: procedimento?.id } : {}) },
     ];
-    setMensagens(historico);
+    let historicoAplicado = !preservarAnterior;
+    if (historicoAplicado) {
+      setEdicaoMensagem(null);
+      setMensagens(historico);
+    }
     const entregarDados = () => {
       if (pedeLog(textoVisivel(pergunta))) return false;
       const pronto = textoDosDados(historico);
@@ -5832,7 +6215,19 @@ export function ChatIa({
       return true;
     };
     try {
-      await garantirConversa(pergunta, controle.signal).catch(() => {});
+      if (preservarAnterior) {
+        const id = conversaIdRef.current;
+        if (!id) throw new Error("Não foi possível guardar a versão anterior da conversa.");
+        await gravarConversa(id, historico, true);
+        historicoAplicado = true;
+        setEdicaoMensagem(null);
+        setMensagens(historico);
+      } else if (pessoal) {
+        await garantirConversa(pergunta, controle.signal, true);
+        if (conversaIdRef.current) await gravarConversa(conversaIdRef.current, historico);
+      } else {
+        await garantirConversa(pergunta, controle.signal).catch(() => {});
+      }
       controle.signal.throwIfAborted();
       if (consultaProcedimentos) {
         modoRelatorioRef.current = false;
@@ -5857,10 +6252,13 @@ export function ChatIa({
         return;
       }
       const fala = textoVisivel(pergunta);
+      const financeiro = !modoRelatorioRef.current && !apresentacaoRef.current &&
+        pedidoPendenciasFinanceiras(fala, admin ? visao : setor);
       const pedeOrientacao = !modoRelatorioRef.current && !apresentacaoRef.current && Boolean(pedidoOrientacaoAtividades(
-        fala, mensagens.filter((item) => item.role === "user").at(-1)?.content,
+        fala, perguntaAnterior,
       ));
       const pedidoOperacionalDireto = !modoRelatorioRef.current && !apresentacaoRef.current && pedidoOperacional(historico);
+      if (!pessoal) {
       const conferencia = !modoRelatorioRef.current && !apresentacaoRef.current && pedidoConferenciaFaturamento(historico);
       if (conferencia) {
         let content = "Qual é o número do processo que você quer conferir antes de faturar?";
@@ -5874,7 +6272,7 @@ export function ChatIa({
         avisarConclusao(content,false);
         return;
       }
-      const rodadaAnterior = trechoDaPergunta(mensagens);
+      const rodadaAnterior = trechoDaPergunta(baseMensagens);
       if (pode.log && !modoRelatorioRef.current && !apresentacaoRef.current && pedeReusarLog(fala)) {
         const anterior = [...rodadaAnterior].reverse().find((item) => item.role === "assistant" && (item.log || item.content.trim()));
         const log = anterior?.role === "assistant" ? anterior.log : undefined;
@@ -5903,7 +6301,7 @@ export function ChatIa({
         return;
       }
       if (pedeResumoDaResposta(textoVisivel(pergunta))) {
-        const anterior = [...mensagens].reverse().find((item) => item.role === "assistant" && item.content.trim());
+        const anterior = [...baseMensagens].reverse().find((item) => item.role === "assistant" && item.content.trim());
         const content = anterior
           ? resumoCurto(anterior.content)
           : "Não há uma resposta anterior para resumir.";
@@ -5914,7 +6312,7 @@ export function ChatIa({
         return;
       }
       if (pedeDatasFormatadas(textoVisivel(pergunta))) {
-        const anterior = [...mensagens].reverse().find((item) => item.role === "assistant" && item.content.trim());
+        const anterior = [...baseMensagens].reverse().find((item) => item.role === "assistant" && item.content.trim());
         const content = anterior ? formatarDatasNoTexto(anterior.content) : "";
         if (anterior && content !== anterior.content) {
           historico = [...historico, { role: "assistant", content, duracaoMs: duracaoConsulta() }];
@@ -5996,35 +6394,30 @@ export function ChatIa({
         dadosAprovados = true;
       }
       rotasProntas: {
-      if (dadosAprovados || pedidoOperacionalDireto || pedeOrientacao) break rotasProntas;
-      if (!modoRelatorioRef.current && !apresentacaoRef.current && pedidoFichaCliente([...mensagens, { role: "user", content: pergunta }])?.perguntar) {
+      if (dadosAprovados || pedidoOperacionalDireto || pedeOrientacao || financeiro) break rotasProntas;
+      const fichaCliente = !modoRelatorioRef.current && !apresentacaoRef.current ? pedidoFichaCliente(historico) : null;
+      if (fichaCliente?.perguntar) {
         const content = "Qual cliente você quer na ficha?";
         setMensagens([...historico, { role: "assistant", content, duracaoMs: duracaoConsulta() }]);
         setErro("");
         avisarConclusao(content, false);
         return;
       }
-      const propostaDireta = modoRelatorioRef.current || apresentacaoRef.current ? null : receitaMontarProposta(pergunta, mensagens);
+      if (fichaCliente?.cliente) break rotasProntas;
+      const propostaDireta = modoRelatorioRef.current || apresentacaoRef.current ? null : receitaMontarProposta(pergunta, baseMensagens);
       const followDireto = propostaDireta || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaFollowup(pergunta);
-      const emailDireto = followDireto || propostaDireta || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaEmailAtividade(pergunta, mensagens);
+      const emailDireto = followDireto || propostaDireta || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaEmailAtividade(pergunta, baseMensagens);
       const campoDireto = emailDireto || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaCampoLivre(pergunta);
-      const cargaDireta = campoDireto || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaItensCarga(pergunta, mensagens);
-      const continuacao = modoRelatorioRef.current || apresentacaoRef.current ? null : receitaContinuacao(pergunta, mensagens);
-      const rotaDireta = continuacao || cargaDireta || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaDaRota(pergunta, mensagens);
-      const roteada = pedeLogGeral(fala) ? pergunta : perguntaComProcesso(pergunta, mensagens);
+      const cargaDireta = campoDireto || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaItensCarga(pergunta, baseMensagens);
+      const continuacao = modoRelatorioRef.current || apresentacaoRef.current ? null : receitaContinuacao(pergunta, baseMensagens);
+      const rotaDireta = continuacao || cargaDireta || modoRelatorioRef.current || apresentacaoRef.current ? null : receitaDaRota(pergunta, baseMensagens);
+      const roteada = pedeLogGeral(fala) ? pergunta : perguntaComProcesso(pergunta, baseMensagens);
       const carteiraDireta: Receita[] | null = perguntaAtrasosDaCarteira(fala, perguntaAnterior)
         ? [{ nome: "pendencias", args: { escopo: "atrasadas", carteira: true } }]
         : perguntaMeusProcessosAbertos(fala)
         ? [{ nome: "processos_abertos", args: { escopo: "meus" } }]
         : null;
       let receita = carteiraDireta ?? propostaDireta ?? followDireto ?? emailDireto ?? campoDireto ?? cargaDireta ?? continuacao ?? rotaDireta ?? (modoRelatorioRef.current || apresentacaoRef.current ? null : receitaPronta?.length ? receitaPronta : receitaSalva(roteada));
-      if (!rotaDireta && !receita && !apresentacaoRef.current) {
-        const respReceita = await fetch(
-          `${api}/api/receitas?email=${encodeURIComponent(email)}&visao=${encodeURIComponent(admin ? visao : setor)}&pergunta=${encodeURIComponent(pergunta)}`,
-        );
-        const dadosReceita = await respReceita.json().catch(() => null);
-        if (Array.isArray(dadosReceita?.receita) && dadosReceita.receita.length) receita = dadosReceita.receita;
-      }
       if (pedidoSemProcesso(pergunta)) receita = null;
       if (receita?.some((passo) => passo.nome === "resumo_processo") && !pedeFichaDoProcesso(textoVisivel(pergunta))) {
         receita = null;
@@ -6044,7 +6437,7 @@ export function ChatIa({
       }
       if (
         receita?.some((passo) => ["consultar_log", "resultado_atual", "log_recente"].includes(passo.nome)) &&
-        !pedeLog(assuntoDaPergunta(pergunta, mensagens))
+        !pedeLog(assuntoDaPergunta(pergunta, baseMensagens))
       ) {
         receita = null;
       }
@@ -6075,13 +6468,13 @@ export function ChatIa({
         avisarConclusao(resposta.content, false);
         return;
       }
-      const pedidoLog = assuntoDaPergunta(pergunta, mensagens);
+      const pedidoLog = assuntoDaPergunta(pergunta, baseMensagens);
       const citados = processosDoLog(pedidoLog);
       const logGeral = !citados.length && pedeLogGeral(pedidoLog);
       const anteriores = processosDoLog(`${textoVisivel(rodadaAnterior[0]?.content ?? "")} ${logGuardado(rodadaAnterior)?.titulo ?? ""}`);
       const processosDiretos = !citados.length && !logGeral && anteriores.length === 1 ? anteriores : citados;
       const alvoTabela = alvoLogNomeado(textoVisivel(pedidoLog));
-      if (segueLog(pergunta, mensagens) && alvoTabela && !containersDiretos.length && !idsDiretos.length && !taxasDiretas.length) {
+      if (segueLog(pergunta, baseMensagens) && alvoTabela && !containersDiretos.length && !idsDiretos.length && !taxasDiretas.length) {
         setStatus("Consultando o log…");
         historico = [...historico, { role: "assistant", content: "Estou consultando o log." }];
         setMensagens(historico);
@@ -6111,7 +6504,7 @@ export function ChatIa({
         avisarConclusao(content, falhou);
         return;
       }
-      if (segueLog(pergunta, mensagens) && processosDiretos.length && !containersDiretos.length && !idsDiretos.length && !taxasDiretas.length && !campoDireto && !cargaDireta) {
+      if (segueLog(pergunta, baseMensagens) && processosDiretos.length && !containersDiretos.length && !idsDiretos.length && !taxasDiretas.length && !campoDireto && !cargaDireta) {
         if (!pode.log) throw new Error("Seu acesso não permite consultar o log.");
         setStatus("Consultando o log…");
         const logs: LogPdf[] = [];
@@ -6251,7 +6644,7 @@ export function ChatIa({
           if (pronto) partes.push(pronto);
         }
         if (!falhou && partes.length) {
-          const content = graficoSePedido(partes.join("\n\n"), `${pergunta}\n${perguntaAberta(mensagens)}`);
+          const content = graficoSePedido(partes.join("\n\n"), `${pergunta}\n${perguntaAberta(baseMensagens)}`);
           const resposta: Extract<Mensagem, { role: "assistant" }> = { role: "assistant", content, duracaoMs: duracaoConsulta() };
           if (modoRelatorioRef.current && relatorioGrande(secoesDaPergunta)) {
             resposta.relatorio = { titulo: pergunta.replace(/\s+/g, " ").slice(0, 90), secoes: secoesDaPergunta };
@@ -6289,6 +6682,7 @@ export function ChatIa({
         setErro("");
         avisarConclusao(faltaPassagem, false);
         return;
+      }
       }
       for (let passo = 0; passo < MAX_PASSOS; passo++) {
         setStatus(consultaTotalRef.current ? (modoRelatorioRef.current ? "Montando o relatório…" : "Buscando o restante…") : mostrarPrevia ? "Lendo a primeira linha…" : "Pensando…");
@@ -6354,7 +6748,9 @@ export function ChatIa({
               } else {
                 setStatus("Escrevendo…");
                 const visivel = semChamadaCrua(semBlocoAberto(parcial));
-                if (visivel.trim() && !temCartao(visivel) && !catalogoInterno(visivel)) setMensagens([...historico, { role: "assistant", content: visivel }]);
+                if (visivel.trim() && !temCartao(visivel) && !catalogoInterno(visivel)) {
+                  setMensagens([...historico, { role: "assistant", content: visivel, ...(pessoal ? { agente: "pessoal" as const } : {}) }]);
+                }
               }
             }
             if (evento.tipo === "fim" && evento.mensagem) {
@@ -6372,6 +6768,57 @@ export function ChatIa({
         }
         window.clearTimeout(prazoResposta);
         if (!resposta) throw new Error("A conexão com a IA foi interrompida. Envie a mensagem novamente.");
+        if (pessoal) {
+          if (!resposta.tool_calls?.length) {
+            historico = [...historico, { ...resposta, agente: "pessoal", duracaoMs: duracaoConsulta() }];
+            setMensagens(historico);
+            avisarConclusao(resposta.content, false);
+            return;
+          }
+          const resultados: Mensagem[] = [];
+          for (const chamada of resposta.tool_calls) {
+            controle.signal.throwIfAborted();
+            setStatus(chamada.function.name === "preparar_arquivo_gmail" ? "Preparando mensagens para arquivar…" : ROTULO_FERRAMENTA[chamada.function.name] || "Organizando suas tarefas…");
+            let content: string;
+            try {
+              const args = JSON.parse(chamada.function.arguments || "{}");
+              content = await executar(chamada.function.name, { ...args, conversaId: conversaIdRef.current }, controle.signal);
+            } catch (erro) {
+              controle.signal.throwIfAborted();
+              content = `Erro: ${erro instanceof Error ? erro.message : String(erro)}`;
+            }
+            resultados.push({ role: "tool", tool_call_id: chamada.id, content });
+          }
+          historico = [...historico, { ...resposta, content: "" }, ...resultados];
+          if (rascunhoParaAutorizar(trechoDaPergunta(historico))) {
+            await prepararLoginGoogle().catch(() => {});
+            historico.push({ role: "assistant", agente: "pessoal", duracaoMs: duracaoConsulta(),
+              content: "Para guardar este rascunho, autorize a edição do Gmail na conta conectada." });
+            setMensagens(historico);
+            return;
+          }
+          if (resultados.some(gmailPrecisaAutorizar)) {
+            historico.push({ role: "assistant", agente: "pessoal", duracaoMs: duracaoConsulta(),
+              content: ORIENTACAO_LEITURA_GMAIL });
+            setMensagens(historico);
+            return;
+          }
+          const previa = resultados.map(previaGmail).find(Boolean);
+          if (previa) {
+            historico.push({ role: "assistant", agente: "pessoal", duracaoMs: duracaoConsulta(),
+              content: previa.tipo === "regra" ? "Confira o marcador e os critérios antes de aplicar a alteração no Gmail." : "Confira as mensagens selecionadas e confirme o arquivamento no Gmail." });
+            setMensagens(historico);
+            return;
+          }
+          setMensagens(historico);
+          continue;
+        }
+        if (financeiro && resposta.agente === "financeiro") {
+          historico = [...historico, { ...resposta, duracaoMs: duracaoConsulta() }];
+          setMensagens(historico);
+          avisarConclusao(resposta.content, false);
+          return;
+        }
         const conteudo = semChamadaCrua(respostaSemPayload((resposta.content?.trim() ? resposta.content : parcial).trim()));
         const pedeHistorico = /quem inclu|quem alter|hist[oó]rico|\blog\b|item de carga|mostre d/i.test(textoVisivel(pergunta));
         const containersPedidos = numerosContainer(pedeHistorico ? pergunta : textoVisivel(pergunta));
@@ -6484,7 +6931,7 @@ export function ChatIa({
             let resultado: string;
             const logIndevido =
               ["consultar_log", "resultado_atual", "log_recente"].includes(chamada.function.name) &&
-              !pedeLog(assuntoDaPergunta(pergunta, mensagens));
+              !pedeLog(assuntoDaPergunta(pergunta, baseMensagens));
             try {
               const args = JSON.parse(chamada.function.arguments || "{}");
                 args.perguntaOriginal = pergunta;
@@ -6564,10 +7011,15 @@ export function ChatIa({
           }
         }
         historico = [...historico, ...resultados];
+        if (resultados.some(gmailPrecisaAutorizar)) {
+          historico.push({ role: "assistant", duracaoMs: duracaoConsulta(), content: ORIENTACAO_LEITURA_GMAIL });
+          setMensagens(historico);
+          return;
+        }
         setMensagens(historico);
         const pronta = respostaProntaDoHistorico(historico);
         if (pronta) {
-          const content = graficoSePedido(pronta, assuntoDaPergunta(pergunta, mensagens));
+          const content = graficoSePedido(pronta, assuntoDaPergunta(pergunta, baseMensagens));
           historico = [...historico, { role: "assistant", content, duracaoMs: duracaoConsulta() }];
           setMensagens(historico);
           setErro("");
@@ -6575,6 +7027,7 @@ export function ChatIa({
           return;
         }
       }
+      if (pessoal) throw new Error("Não consegui concluir esse pedido em uma rodada. Veja suas tarefas antes de repetir uma solicitação.");
       let corte = 0;
       for (let i = historico.length - 1; i >= 0; i--) {
         if (historico[i].role === "user" && historico[i].content === pergunta) {
@@ -6583,7 +7036,7 @@ export function ChatIa({
         }
       }
       const ultima = [...historico.slice(corte + 1)].reverse().find((m) => m.role === "assistant" && m.content.trim());
-      if (!ultima && logDaPergunta && pedeLog(assuntoDaPergunta(pergunta, mensagens))) {
+      if (!ultima && logDaPergunta && pedeLog(assuntoDaPergunta(pergunta, baseMensagens))) {
         const resposta: Extract<Mensagem, { role: "assistant" }> = {
           role: "assistant",
           content: resumoDoLog(logDaPergunta, fala),
@@ -6668,23 +7121,11 @@ export function ChatIa({
         }
         const explicacao = textoItensDaRodada(historico, pergunta);
         if (explicacao) ultima.content = explicacao;
-        else if (logDaPergunta && pedeLog(assuntoDaPergunta(pergunta, mensagens))) {
+        else if (logDaPergunta && pedeLog(assuntoDaPergunta(pergunta, baseMensagens))) {
           ultima.log = logDaPergunta;
           ultima.content = resumoDoLog(logDaPergunta, fala);
         } else {
-          ultima.content = graficoSePedido(ultima.content, assuntoDaPergunta(pergunta, mensagens));
-        }
-        const novas = receitasDaConversa(historico).filter((item) => {
-          if (["consultar_log", "resultado_atual", "log_recente"].includes(item.nome) && !pedeLog(assuntoDaPergunta(pergunta, mensagens))) return false;
-          return !pedeLog(textoVisivel(pergunta)) || item.nome === "consultar_log";
-        });
-        if (novas.length) {
-          guardarReceita(pergunta, novas);
-          void fetch(`${api}/api/receitas`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email, visao: admin ? visao : setor, pergunta, ferramentas: novas }),
-          });
+          ultima.content = graficoSePedido(ultima.content, assuntoDaPergunta(pergunta, baseMensagens));
         }
         setMensagens([...historico]);
         if (/j[aá] salvei|prefer[eê]ncia salva|guardei (essa|a) prefer/i.test(ultima.content)) {
@@ -6703,15 +7144,19 @@ export function ChatIa({
       }
       avisarConclusao(ultima.content, false);
     } catch (e) {
+      if (!historicoAplicado) {
+        setErro("Não foi possível guardar a versão anterior da conversa. Tente reenviar a mensagem.");
+        return;
+      }
       const expirou = controle.signal.reason?.name === "TimeoutError";
       const cancelada = canceladoRef.current || (!expirou && e instanceof DOMException && e.name === "AbortError");
       if (cancelada) {
-        historico = [...historico, { role: "assistant", content: "Consulta cancelada.", duracaoMs: duracaoConsulta() }];
+        historico = [...historico, { role: "assistant", content: "Consulta cancelada.", duracaoMs: duracaoConsulta(), ...(pessoal ? { agente: "pessoal" as const } : {}) }];
         setMensagens(historico);
         setErro("");
         return;
       }
-      if (!consultaProcedimentos && entregarDados()) return;
+      if (!pessoal && !consultaProcedimentos && entregarDados()) return;
       const falha = expirou ? controle.signal.reason : e;
       const mensagem = falha instanceof TypeError ? "A conexão com a IA falhou. Envie a mensagem novamente." : falha instanceof Error ? falha.message : "Falha ao falar com a IA";
       if (/acesso à IA foi removido/i.test(mensagem)) {
@@ -6720,7 +7165,7 @@ export function ChatIa({
       }
       setMensagens(historico);
       setErro(mensagem);
-      if (!consultaProcedimentos) void fetch(`${api}/api/falhas`, {
+      if (!pessoal && !consultaProcedimentos) void fetch(`${api}/api/falhas`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, visao: admin ? visao : setor, pergunta, motivo: mensagem }),
@@ -6729,18 +7174,26 @@ export function ChatIa({
     } finally {
       window.clearTimeout(prazoResposta);
       const id = conversaIdRef.current;
-      if (id) void gravarConversa(id, historico).then(() => atualizarConversas()).catch(() => {});
+      if (id && historicoAplicado) {
+        const salvamento = gravarConversa(id, historico).then(() => atualizarConversas());
+        if (pessoal) await salvamento.catch(() => setErro("Não consegui atualizar o histórico pessoal. Tente novamente antes de fechar o chat."));
+        else void salvamento.catch(() => {});
+      }
       setOcupado(false);
       setStatus("");
     }
   }
 
+  const ultimoAviso = podeChat && aviso?.email === email ? aviso : null;
+  const blocos = useMemo(() => blocosDaConversa(historicoPessoal
+    ? mensagens.map(item => item.role === "tool" ? item : { ...item, content: ocultarIdsPessoais(item.content) })
+    : mensagens), [mensagens, historicoPessoal]);
   const rodape = !visivel ? (
     <button
       type="button"
-      className={`chat-bolinha nao-imprimir${ocupado ? " ocupada" : ""}${aviso?.erro ? " falhou" : aviso ? " pronta" : ""}`}
+      className={`chat-bolinha nao-imprimir${ocupado ? " ocupada" : ""}${ultimoAviso?.erro ? " falhou" : ultimoAviso ? " pronta" : ""}`}
       onClick={voltarDoFundo}
-      title={ocupado ? status || "Consulta em andamento" : aviso ? (aviso.erro ? "A consulta falhou" : "Consulta pronta") : "Voltar ao chat"}
+      title={ocupado ? status || "Consulta em andamento" : ultimoAviso ? (ultimoAviso.erro ? "A consulta falhou" : "Consulta pronta") : "Voltar ao chat"}
       aria-label={ocupado ? status || "Consulta em andamento" : "Voltar ao chat"}
     >
       <img src={logoMaicon} alt="" />
@@ -6749,7 +7202,141 @@ export function ChatIa({
 
   if (!visivel) return rodape;
 
-  const blocos = useMemo(() => blocosDaConversa(mensagens), [mensagens]);
+  const rodadaAtual = trechoDaPergunta(mensagens);
+  const rascunhoPendente = pessoalAberto && !ocupado && !conversaDe ? rascunhoParaAutorizar(rodadaAtual) : undefined;
+  const arquivoPendente = pessoalAberto && !conversaDe && !ocupado &&
+    rodadaAtual.at(-1)?.role === "assistant"
+    ? rodadaAtual.map(previaGmail).find(previa => previa && !rodadaAtual.some(item => item.role === "assistant" && item.gmailArquivoConfirmado === previa.id)) : undefined;
+  const faseArquivo = arquivoPendente?.id === arquivoGmail?.id ? arquivoGmail?.fase : undefined;
+  const pessoalNotificacoes = podePessoal && !conversaDe && avisosPessoais?.email === email ? avisosPessoais : null;
+  const emailsNovos = podePessoal && !conversaDe && avisosEmail?.email === email ? avisosEmail.itens : [];
+  function abrirEmailsNovos() {
+    const itens = emailsNovos;
+    if (!itens.length || ocupado) return;
+    setCentralNotificacoes(null);
+    setAvisosEmail(null);
+    const primeiro = itens[0];
+    abrirPessoal(itens.length === 1
+      ? `Maicon Pessoal: chegou um e-mail de ${primeiro.de} com o assunto "${primeiro.assunto}". Resuma e diga se preciso responder.`
+      : `Maicon Pessoal: chegaram ${itens.length} e-mails novos. O mais recente é de ${primeiro.de}, assunto "${primeiro.assunto}". Resuma os novos e diga quais precisam de resposta.`);
+  }
+  const gruposNotificacoes: GrupoNotificacoes[] = [];
+  if (avisosAcompanhamentos.length) {
+    const recente = avisosAcompanhamentos[0];
+    gruposNotificacoes.push({
+      id: "acompanhamentos", titulo: "Processos acompanhados", total: avisosAcompanhamentos.length,
+      previa: `${recente.processo} · ${recente.trecho || recente.titulo}`,
+      conteudo: <AvisosAcompanhamentos avisos={avisosAcompanhamentos} aoDispensar={aviso => void dispensarAvisoAcompanhamento(aviso)}
+        aoConsultar={podeChat && !ocupado && !areaQualidade && !conversaDe ? processo => {
+          setCentralNotificacoes(null);
+          novaConversa();
+          abrirVisaoChat(false);
+          void enviar(`Mostre os acompanhamentos do processo ${processo}.`, [{ nome: "acompanhamentos_processo", args: { numero: processo } }], false, undefined, true);
+        } : undefined} />,
+    });
+  }
+  if (emailsNovos.length) gruposNotificacoes.push({
+    id: "email", titulo: "E-mails novos", total: emailsNovos.length, previa: emailsNovos[0].assunto,
+    conteudo: <AvisosEmail itens={emailsNovos} ocupado={ocupado} aoResumir={abrirEmailsNovos} aoDispensar={() => setAvisosEmail(null)} />,
+  });
+  if (pessoalNotificacoes && (pessoalNotificacoes.lembretes.length || pessoalNotificacoes.atualizacoes.length)) {
+    const { lembretes, atualizacoes } = pessoalNotificacoes;
+    gruposNotificacoes.push({
+      id: "pessoal", titulo: "Maicon Pessoal", total: lembretes.length + atualizacoes.length,
+      previa: lembretes[0]?.titulo || "Rotinas e acompanhamentos",
+      conteudo: <>
+        <ul className="chat-notificacoes-lista">
+          {lembretes.map(item => <li className="chat-notificacoes-item" key={`lembrete:${item.id}`}>
+            <strong>{item.titulo}</strong>
+            <span>Lembrete de tarefa</span>
+          </li>)}
+          {atualizacoes.map(item => <li className="chat-notificacoes-item" key={`${item.tipo}:${item.id}`}>
+            <strong>{item.tipo === "rotina" ? "Resultado de rotina disponível" : "E-mail sem resposta no prazo"}</strong>
+          </li>)}
+        </ul>
+        <div className="chat-notificacoes-acoes">
+          {!!lembretes.length && <button type="button" disabled={ocupado} onClick={() => {
+            setCentralNotificacoes(null);
+            abrirPessoal("Maicon Pessoal: quais das minhas tarefas já precisam de atenção?");
+          }}>Ver tarefas</button>}
+          {!!atualizacoes.length && <button type="button" disabled={ocupado} onClick={() => {
+            setCentralNotificacoes(null);
+            abrirPessoal();
+          }}>Abrir Maicon Pessoal</button>}
+        </div>
+      </>,
+    });
+  }
+  if (pode.log && alertasLog.length) gruposNotificacoes.push({
+    id: "log", titulo: "Avisos do Log", total: alertasLog.length, previa: `${alertasLog[0].processo} · ${alertasLog[0].rotulo}`,
+    conteudo: <ul className="chat-notificacoes-lista">
+      {alertasLog.map(alerta => <li className="chat-notificacoes-item" key={alerta.id}>
+        <strong>{alerta.processo} · {alerta.rotulo}</strong>
+        <time dateTime={alerta.quando}>{formatarDataHora(alerta.quando)}</time>
+        {alerta.campo === "Data_Previsao_Chegada_Navio" && alerta.anterior !== undefined &&
+          <span>{formatarDatasNoTexto(alerta.anterior || "Sem previsão")} → {formatarDatasNoTexto(alerta.atual || "Sem previsão")}</span>}
+        <div className="chat-acompanhamentos-acoes">
+          {podeChat && <button type="button" className="chat-acompanhamentos-consultar" disabled={ocupado || Boolean(conversaDe)} onClick={() => {
+            setCentralNotificacoes(null);
+            abrirVisaoChat(false);
+            const dia = formatarDataHora(alerta.quando).split(" ")[0];
+            void enviar(`Mostre o log do campo ${alerta.rotulo} no processo ${alerta.processo} em ${dia}`);
+          }}>Ver alteração</button>}
+          {alerta.campo === "Data_Previsao_Chegada_Navio" && <a className="chat-notificacoes-link"
+            href={`/inteligencia?ferramenta=mapa&processo=${encodeURIComponent(alerta.processo)}`}>Abrir embarque</a>}
+        </div>
+      </li>)}
+    </ul>,
+  });
+  if (ultimoAviso && !conversaDe) gruposNotificacoes.push({
+    id: "consulta", titulo: ultimoAviso.erro ? "Falha na consulta" : "Consulta concluída", total: 1, previa: ultimoAviso.texto,
+    conteudo: <>
+      <p className="chat-notificacoes-texto">{ultimoAviso.texto}</p>
+      <div className="chat-notificacoes-acoes">
+        <button type="button" onClick={() => setAviso(null)}>Dispensar</button>
+        <button type="button" className="chat-notificacoes-acao" onClick={() => {
+          setCentralNotificacoes(null);
+          setAviso(null);
+          abrirVisaoChat(false);
+        }}>Abrir conversa</button>
+      </div>
+    </>,
+  });
+  const centralDoCabecalho = email && <CentralNotificacoes key={email} grupos={gruposNotificacoes}
+    estado={centralNotificacoes} aoMudar={setCentralNotificacoes} />;
+  const mostrarAcoesPessoais = pessoalAberto && email && !conversaDe && !memoriaAberta &&
+    !inicioAberto && !configAberta && !inteligenciaAberta;
+  const passosTour: PassoTourMaicon[] = [];
+  if (tourAberto) {
+    if (!areaQualidade) passosTour.push({
+      seletor: '[data-tour="inicio"]', titulo: "Início",
+      descricao: "Veja o panorama do trabalho e acompanhe os processos que você marcou.",
+    });
+    if (podeChat) passosTour.push({
+      seletor: '[data-tour="nova-conversa"]', titulo: "Nova conversa",
+      descricao: "Abra um chat para fazer perguntas sobre seu trabalho. Quando disponíveis, as consultas prontas ajudam a começar.",
+    });
+    if (podePessoal) passosTour.push({
+      seletor: '[data-tour="pessoal"]', titulo: "Maicon Pessoal",
+      descricao: "Organize suas tarefas, peça lembretes e resuma os e-mails da conta conectada. Use Montar meu dia para definir o que fazer primeiro.",
+    });
+    if (podeChat) passosTour.push({
+      seletor: '[data-tour="conversas"]', titulo: "Conversas",
+      descricao: "Encontre uma conversa anterior, veja as respostas e retome o trabalho de onde parou.",
+    });
+    if (email) passosTour.push({
+      seletor: ".chat-notificacoes-sino", titulo: "Notificações",
+      descricao: "O sino reúne avisos como novos e-mails, lembretes e mudanças nos processos acompanhados.",
+    });
+    if (podeInteligencia) passosTour.push({
+      seletor: '[data-tour="inteligencia"]', titulo: "Inteligência",
+      descricao: "Abra as ferramentas disponíveis para sua conta, como mapas, análises e relatórios.",
+    });
+    if (podeCerebro) passosTour.push({
+      seletor: '[data-tour="perfil"]', titulo: NOME_MAICON_MIND,
+      descricao: "Clique no seu perfil para abrir o Maicon Mind e explorar as conexões entre suas conversas e as ferramentas usadas pelo Maicon.",
+    });
+  }
   const trechosBusca = palavrasDaBusca(buscaTexto).length
     ? blocos.flatMap((bloco, indice) => {
         const texto = textoParaBusca(bloco.mensagem.content);
@@ -6760,6 +7347,7 @@ export function ChatIa({
 
   return (
     <div
+      ref={areaTourRef}
       className={`chat-fundo nao-imprimir${fixo || telaCheia ? " tela-cheia" : ""}${fixo ? " pagina" : ""}`}
       onClick={telaCheia ? (e) => { if (e.target === e.currentTarget) onFechar(); } : undefined}
     >
@@ -6819,7 +7407,7 @@ export function ChatIa({
               </button>
               <div className="chat-conversas-topo">
                 <h2>Conversas</h2>
-                {conversas.length > 0 ? (
+                {conversasDaConta.length > 0 ? (
                   <button type="button" className="chat-limpar" disabled={ocupado} onClick={() => void limparConversas()}>
                     Limpar todas
                   </button>
@@ -6913,9 +7501,18 @@ export function ChatIa({
           ) : null}
           <p>Conta</p>
           <ul className="chat-lateral-menu">
+            {podePessoal && <li>
+              <button type="button" data-tour="pessoal" className={`chat-lateral-pessoal${pessoalAberto ? " ativo" : ""}`} disabled={ocupado}
+                title="Maicon Pessoal" aria-current={pessoalAberto || undefined} onClick={() => abrirPessoal()}>
+                <img className="chat-pessoal-logo" src={simboloMaicon} alt="" />
+                <span>Maicon Pessoal</span>
+                <small className="chat-pessoal-novo">Novo</small>
+              </button>
+            </li>}
             <li hidden={!podeChat}>
               <button
                 type="button"
+                data-tour="nova-conversa"
                 disabled={ocupado}
                 title="Nova conversa"
                 onClick={() => {
@@ -6927,9 +7524,10 @@ export function ChatIa({
                 <span>Nova conversa</span>
               </button>
             </li>
-            <li>
+            {!areaQualidade && <li>
               <button
                 type="button"
+                data-tour="inicio"
                 className={inicioAberto ? "ativo" : ""}
                 title="Início"
                 onClick={() => abrirVisaoChat(true)}
@@ -6937,15 +7535,7 @@ export function ChatIa({
                 <Icone nome="painel" tamanho={16} />
                 <span>Início</span>
               </button>
-            </li>
-            {podeCerebro && (
-              <li>
-                <button type="button" title="Cérebro da IA" aria-haspopup="dialog" onClick={() => setCerebroAberto(true)}>
-                  <IconeCerebro />
-                  <span>Cérebro da IA</span>
-                </button>
-              </li>
-            )}
+            </li>}
             <li hidden={!podeChat}>
               <button
                 type="button"
@@ -6973,6 +7563,7 @@ export function ChatIa({
             <li hidden={!podeChat}>
               <button
                 type="button"
+                data-tour="conversas"
                 title="Conversas"
                 onClick={() => {
                   if (lateralRecolhida) {
@@ -7018,88 +7609,122 @@ export function ChatIa({
           </ul>
             </>
           )}
-          <div className="chat-lateral-rodape">
-            {onSair ? (
-              <button type="button" className="chat-lateral-sair" onClick={onSair} title="Sair">
-                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M9 6H6a1 1 0 00-1 1v10a1 1 0 001 1h3" />
-                  <path d="M10 12h9" />
-                  <path d="M16 8l4 4-4 4" />
-                </svg>
-                {lateralRecolhida ? null : <span>Sair</span>}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="chat-lateral-tema"
-              role="switch"
-              aria-label="Modo claro"
-              aria-checked={temaClaro}
-              title={acaoTema}
-              onClick={() => {
-                const claro = !temaClaro;
-                document.documentElement.classList.toggle("tema-claro", claro);
-                document.documentElement.classList.toggle("tema-escuro", !claro);
-                setTemaClaro(claro);
-                try {
-                  localStorage.setItem("maicon-tema", claro ? "claro" : "escuro");
-                } catch {
-                  // O tema continua disponível quando o armazenamento está bloqueado.
-                }
-              }}
-            >
-              <span className="chat-lateral-tema-trilho" aria-hidden="true">
-                <span className="chat-lateral-tema-indicador">
-                  <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor"
-                    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    {temaClaro ? (
-                      <>
-                        <circle cx="12" cy="12" r="4" />
-                        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4" />
-                      </>
-                    ) : (
-                      <path d="M20.6 14.1A8.8 8.8 0 0 1 9.9 3.4 8.8 8.8 0 1 0 20.6 14.1Z" />
-                    )}
-                  </svg>
-                </span>
-              </span>
+          <div className="chat-lateral-perfil" ref={perfilRef} onKeyDown={(evento) => {
+            if (!perfilAberto || evento.key !== "Escape") return;
+            evento.stopPropagation();
+            fecharPerfil();
+          }} onBlur={(evento) => {
+            if (evento.relatedTarget && !evento.currentTarget.contains(evento.relatedTarget)) setPerfilAberto(false);
+          }}>
+            <button type="button" ref={perfilBotaoRef} className="chat-perfil-gatilho" data-tour="perfil"
+              aria-label={`Perfil de ${nome.trim() || email || "usuário"}`} title={nome.trim() || email || "Perfil"}
+              aria-expanded={perfilAberto} aria-controls={perfilId} onClick={() => setPerfilAberto((atual) => !atual)}>
+              <AvatarConta nome={nome} email={email} foto={foto} />
+              {!lateralRecolhida && <strong>{nome.trim() || email || "Perfil"}</strong>}
             </button>
-            {admin ? (
+            <section className="chat-perfil-painel" id={perfilId} aria-label="Opções do perfil" hidden={!perfilAberto}>
+              <header className="chat-perfil-identidade">
+                <strong>{nome.trim() || email || "Perfil"}</strong>
+                {nome.trim() && email && <small>{email}</small>}
+                <small>{new Date().toLocaleDateString("pt-BR")}</small>
+              </header>
               <button
                 type="button"
-                className={`chat-lateral-config${configAberta ? " ativo" : ""}`}
-                title="Configurações"
-                aria-label="Configurações"
+                className="chat-perfil-tema"
+                role="switch"
+                aria-label="Modo claro"
+                aria-checked={temaClaro}
+                title={acaoTema}
                 onClick={() => {
-                  setMemoriaAberta(false);
-                  setInicioAberto(false);
-                  setConfigAberta((v) => !v);
-                  void carregarChaves();
-                  void fetch(`${api}/api/revisao?email=${encodeURIComponent(email)}`)
-                    .then((resp) => resp.json())
-                    .then((dados) => {
-                      const falhas = Array.isArray(dados.falhas) ? dados.falhas : [];
-                      const ruins = (Array.isArray(dados.avaliacoes) ? dados.avaliacoes : []).map(
-                        (item: { email: string; pergunta: string; comentario: string }) => ({
-                          email: item.email,
-                          pergunta: item.pergunta,
-                          motivo: `👎 ${item.comentario || "Marcada como errada, sem comentário."}`,
-                          regra: item.comentario,
-                        }),
-                      );
-                      setFalhasSemana([...ruins, ...falhas]);
-                      setPlacar(Array.isArray(dados.placar) ? dados.placar : []);
-                    })
-                    .catch(() => setFalhasSemana([]));
+                  const claro = !temaClaro;
+                  document.documentElement.classList.toggle("tema-claro", claro);
+                  document.documentElement.classList.toggle("tema-escuro", !claro);
+                  setTemaClaro(claro);
+                  try {
+                    localStorage.setItem("maicon-tema", claro ? "claro" : "escuro");
+                  } catch {
+                    // O tema continua disponível quando o armazenamento está bloqueado.
+                  }
                 }}
               >
-                <Icone nome="config" tamanho={16} />
+                <span>Modo claro</span>
+                <span className="chat-lateral-tema-trilho" aria-hidden="true">
+                  <span className="chat-lateral-tema-indicador">
+                    <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor"
+                      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      {temaClaro ? (
+                        <>
+                          <circle cx="12" cy="12" r="4" />
+                          <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4" />
+                        </>
+                      ) : (
+                        <path d="M20.6 14.1A8.8 8.8 0 0 1 9.9 3.4 8.8 8.8 0 1 0 20.6 14.1Z" />
+                      )}
+                    </svg>
+                  </span>
+                </span>
               </button>
-            ) : null}
+              {podeCerebro && (
+                <button type="button" aria-haspopup="dialog" onClick={() => {
+                  fecharPerfil();
+                  setCerebroAberto(true);
+                }}>
+                  <IconeCerebro tamanho={16} />
+                  <span>{NOME_MAICON_MIND}</span>
+                </button>
+              )}
+              <button type="button" aria-haspopup="dialog" onClick={() => {
+                fecharPerfil();
+                abrirTour();
+              }}>
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1.1.8-1.5 1.1-1.5 2.5m0 3h.01" />
+                </svg>
+                <span>Tour do Maicon</span>
+              </button>
+              {admin ? (
+                <button
+                  type="button"
+                  className={configAberta ? "ativo" : undefined}
+                  onClick={() => {
+                    fecharPerfil();
+                    setMemoriaAberta(false);
+                    setInicioAberto(false);
+                    setConfigAberta((v) => !v);
+                    void fetch(`${api}/api/revisao?email=${encodeURIComponent(email)}`)
+                      .then((resp) => resp.json())
+                      .then((dados) => {
+                        const falhas = Array.isArray(dados.falhas) ? dados.falhas : [];
+                        const ruins = (Array.isArray(dados.avaliacoes) ? dados.avaliacoes : []).map(
+                          (item: { email: string; pergunta: string; comentario: string }) => ({
+                            email: item.email,
+                            pergunta: item.pergunta,
+                            motivo: `👎 ${item.comentario || "Marcada como errada, sem comentário."}`,
+                            regra: item.comentario,
+                          }),
+                        );
+                        setFalhasSemana([...ruins, ...falhas]);
+                        setPlacar(Array.isArray(dados.placar) ? dados.placar : []);
+                      })
+                      .catch(() => setFalhasSemana([]));
+                  }}
+                >
+                  <Icone nome="config" tamanho={16} />
+                  <span>Configurações</span>
+                </button>
+              ) : null}
+              {onSair && <button type="button" onClick={onSair}>
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M9 6H6a1 1 0 00-1 1v10a1 1 0 001 1h3M10 12h9m-3-4 4 4-4 4" />
+                </svg>
+                <span>Sair</span>
+              </button>}
+            </section>
           </div>
         </aside>
       ) : null}
-      <div className={`chat-janela${inicioAberto ? " inicio-ativa" : ""}`} role="dialog" aria-label={inteligenciaAberta ? "Inteligência" : inicioAberto ? "Início" : "Assistente IA"}>
+      <div className={`chat-janela${inicioAberto ? " inicio-ativa" : ""}${pessoalAberto && !inicioAberto && !inteligenciaAberta ? " pessoal-ativo" : ""}`} role="dialog" aria-label={inteligenciaAberta ? "Inteligência" : inicioAberto ? "Início" : "Assistente IA"}>
         <header className="chat-cab">
           <div className="chat-identidade">
             <div>
@@ -7113,7 +7738,7 @@ export function ChatIa({
                     </button>
                   )}
                   {podeInteligencia && (
-                    <button type="button" aria-current={inteligenciaAberta ? "page" : undefined} onClick={abrirInteligencia}>
+                    <button type="button" data-tour="inteligencia" aria-current={inteligenciaAberta ? "page" : undefined} onClick={abrirInteligencia}>
                       <Icone nome="grafico" tamanho={15} />
                       Inteligência
                     </button>
@@ -7233,19 +7858,8 @@ export function ChatIa({
                 <span>Segundo plano</span>
               </button>
             ) : null}
-            {fixo ? (
-              <div className="chat-cab-perfil">
-                <em>
-                  <b>{nome.trim() || email}</b>
-                  {new Date().toLocaleDateString("pt-BR")}
-                </em>
-                {foto ? (
-                  <img src={foto} alt="" referrerPolicy="no-referrer" />
-                ) : (
-                  <span>{(nome || email || "?").slice(0, 1).toUpperCase()}</span>
-                )}
-              </div>
-            ) : (
+            {centralDoCabecalho}
+            {!fixo && (
               <>
                 {admin ? (
                   <button
@@ -7254,7 +7868,6 @@ export function ChatIa({
                     onClick={() => {
                       setMemoriaAberta(false);
                       setConfigAberta((v) => !v);
-                      void carregarChaves();
                     }}
                     title="Chaves de IA"
                   >
@@ -7362,6 +7975,13 @@ export function ChatIa({
                     )}
                   </label>
                 </div>
+                <div className="chat-conta-grupo">
+                  <label className="chat-conta-opcao">
+                    <input type="checkbox" checked={contaAberta.verPessoal} disabled={contaAberta.adminFixo}
+                      onChange={e => alterarConta({ verPessoal: e.target.checked })} />
+                    Maicon Pessoal
+                  </label>
+                </div>
                 <PreviaAcessoConta atual={previaConta} />
                 {(contaAberta.papel === "admin" || !contaAberta.nivelIa || contaAberta.nivelIa === "personalizado") && (
                   <div className="chat-conta-permissoes">
@@ -7463,23 +8083,10 @@ export function ChatIa({
           </div>
         ) : null}
 
-        {pode.log && !inteligenciaAberta && !configAberta && alertasLog.length > 0 && (
-          <details className="chat-log-alertas">
-            <summary aria-live="polite">{alertasLog.length} {alertasLog.length === 1 ? "aviso do Log" : "avisos do Log"}</summary>
-            <ul>{alertasLog.map((alerta) => <li key={alerta.id}>
-              <button type="button" className="chat-ver-consulta" disabled={ocupado || Boolean(conversaDe)} onClick={() => {
-                const dia = formatarDataHora(alerta.quando).split(" ")[0];
-                void enviar(`Mostre o log do campo ${alerta.rotulo} no processo ${alerta.processo} em ${dia}`);
-              }}>{alerta.processo} · {alerta.rotulo} · {formatarDataHora(alerta.quando)}
-                {alerta.campo==="Data_Previsao_Chegada_Navio" && alerta.anterior!==undefined &&
-                  <span> · {formatarDatasNoTexto(alerta.anterior || "Sem previsão")} → {formatarDatasNoTexto(alerta.atual || "Sem previsão")}</span>}
-              </button>
-              {alerta.campo==="Data_Previsao_Chegada_Navio" && <a href={`/inteligencia?ferramenta=mapa&processo=${encodeURIComponent(alerta.processo)}`}>Abrir embarque</a>}
-            </li>)}</ul>
-          </details>
-        )}
-        {podeCerebro && cerebroAberto && <CerebroIa onFechar={() => setCerebroAberto(false)} />}
+        {podeCerebro && cerebroAberto && <CerebroIa email={email} key={String(podePessoal)} onFechar={() => setCerebroAberto(false)}
+          onAbrirConversa={(id, titulo) => { setCerebroAberto(false); void abrirConversa(id, titulo); }} />}
         {podeInteligencia && <PainelInteligencia key={acoesInteligencia.join(",")} visivel={inteligenciaAberta}
+          aoCotar={podeChat ? pedido => void abrirCotacaoMaritima(pedido) : undefined}
           acoes={acoesInteligencia} documentos={podeImprimir ? {
             imprimir: () => setBibliotecaImpressao({}),
             editar: permissoes?.editarModelosPdf ? () => abrirEditorPdf() : undefined,
@@ -7496,7 +8103,7 @@ export function ChatIa({
                   className={abaConfig === "consumo" ? "ativo" : ""}
                   onClick={() => {
                     setAbaConfig("consumo");
-                    void carregarConsumo(iaConsumo);
+                    void carregarConsumo();
                   }}
                 >
                   Consumo
@@ -7515,30 +8122,12 @@ export function ChatIa({
               {abaConfig === "consumo" ? (
                 <section className="chat-secao chat-consumo-aba">
                   <div className="chat-consumo-marca">
-                    <span className={`chat-consumo-sigla ${iaConsumo}`} aria-hidden="true">{ROTULO_CONSUMO[iaConsumo].aba.slice(0, 2)}</span>
+                    <span className="chat-consumo-sigla openai" aria-hidden="true">OP</span>
                     <div className="chat-memoria-topo">
                       <div className="chat-consumo-cabeca">
-                        <h3>{ROTULO_CONSUMO[iaConsumo].nome}</h3>
-                        <div className="chat-consumo-ias" role="tablist" aria-label="Inteligência do consumo">
-                          {IAS_CONSUMO.map((modelo) => (
-                            <button
-                              key={modelo}
-                              type="button"
-                              role="tab"
-                              aria-selected={iaConsumo === modelo}
-                              className={iaConsumo === modelo ? "ativo" : ""}
-                              onClick={() => {
-                                if (iaConsumo === modelo) return;
-                                setConsumoIa(null);
-                                setIaConsumo(modelo);
-                              }}
-                            >
-                              {ROTULO_CONSUMO[modelo].aba}
-                            </button>
-                          ))}
-                        </div>
+                        <h3>GPT-5.4</h3>
                       </div>
-                      <p>{ROTULO_CONSUMO[iaConsumo].texto}</p>
+                      <p>Histórico de consumo do GPT-5.4 pela API da OpenAI.</p>
                     </div>
                   </div>
                   <PainelSaldo saldo={saldoIa} />
@@ -7727,47 +8316,6 @@ export function ChatIa({
                 </ul>
               </section>
               <section className="chat-secao">
-              <div className="chat-memoria-topo">
-                <h3>Chaves do DeepSeek</h3>
-                <p>Se a chave em uso estourar o limite, a próxima da lista é usada na mesma pergunta.</p>
-              </div>
-              <ul className="chat-chaves">
-                {chaves.length === 0 ? <li>Nenhuma chave cadastrada. A do servidor continua valendo.</li> : null}
-                {chaves.map((item) => (
-                  <li key={item.id}>
-                    <span>
-                      <strong>{item.rotulo || "DeepSeek"}</strong>
-                      <small>DeepSeek · ····{item.final}</small>
-                    </span>
-                    <button type="button" className="chat-acao" onClick={() => void removerChave(item.id)}>
-                      Remover
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <form
-                className="chat-memoria-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void salvarChave();
-                }}
-              >
-                <input
-                  value={novaChave.rotulo}
-                  placeholder="Nome, opcional"
-                  onChange={(e) => setNovaChave({ ...novaChave, rotulo: e.target.value })}
-                />
-                <input
-                  value={novaChave.chave}
-                  placeholder="Cole a chave da API"
-                  type="password"
-                  autoComplete="off"
-                  onChange={(e) => setNovaChave({ ...novaChave, chave: e.target.value })}
-                />
-                <button type="submit" className="chat-acao" disabled={!novaChave.chave.trim()}>
-                  Adicionar chave
-                </button>
-              </form>
               <div className="chat-memoria-topo">
                 <h3>Revisão da semana</h3>
                 <p>Perguntas marcadas com 👎 nos últimos 7 dias. Na próxima pergunta parecida, a IA corrige a resposta sozinha. "Virar regra" deixa essa correção valendo em todo pedido.</p>
@@ -8012,6 +8560,11 @@ export function ChatIa({
             }}
           />
         ) : (
+          <>
+          {pessoalAberto && <div className="chat-pessoal-topo">
+            <AgenteMaicon className="chat-pessoal-avatar" estado={!ocupado ? "idle" : status === "Escrevendo…" ? "speaking" : "thinking"} />
+            <strong>Maicon Pessoal</strong>
+          </div>}
           <div className="chat-mensagens" ref={mensagensRolagemRef}>
             <div className="chat-coluna">
               {blocos.length === 0 ? (
@@ -8067,8 +8620,8 @@ export function ChatIa({
                               </button>
                             )}
                             {!resposta.procedimentoArquivado && (
-                              <CopiarResposta copiada={respostaCopiada === i} onCopiar={() =>
-                                void copiarResposta([resposta.content, ...opcoes.map(rotuloProcedimento)].join("\n\n"), i)} />
+                              <CopiarMensagem copiada={mensagemCopiada === i} onCopiar={() =>
+                                void copiarMensagem([resposta.content, ...opcoes.map(rotuloProcedimento)].join("\n\n"), i)} />
                             )}
                             {resposta.duracaoMs ? (
                               <span className="chat-tempo" title="Tempo de resposta">{formatarDuracao(resposta.duracaoMs)}</span>
@@ -8103,7 +8656,7 @@ export function ChatIa({
                 (!normalizarCartoes(bloco.mensagem.content) || catalogoInterno(bloco.mensagem.content)) ? null : bloco.mensagem.role === "assistant" ? (
                   <div key={i} id={`chat-msg-${i}`} className={`chat-linha${buscaAlvo === i ? " busca-alvo" : ""}`}>
                     <div className="chat-msg chat-assistant">
-                      <CabecalhoResposta agente={bloco.agente ? nomesDosAgentes[bloco.agente] : undefined} />
+                      {bloco.agente !== "pessoal" && <CabecalhoResposta agente={bloco.agente ? nomesDosAgentes[bloco.agente] : undefined} />}
                       {"previa" in bloco.mensagem && bloco.mensagem.previa ? (
                         <PreviaRelatorio
                           previa={bloco.mensagem.previa}
@@ -8111,7 +8664,9 @@ export function ChatIa({
                           onAprovar={() => aprovarPrevia(bloco.mensagem.role === "assistant" && bloco.mensagem.previa ? bloco.mensagem.previa.sql : "")}
                         />
                       ) : null}
-                      {logRecente ? (
+                      {bloco.mensagem.cotacaoMaritima ? (
+                        <ModeloCotacaoNoChat modelo={bloco.mensagem.cotacaoMaritima} abrirGmail={!conversaDe} />
+                      ) : logRecente ? (
                         <ResumoLogTexto log={logRecente} />
                       ) : log || pediuRelatorio || ("previa" in bloco.mensagem && bloco.mensagem.previa) ? null : (
                         <>
@@ -8201,9 +8756,9 @@ export function ChatIa({
                             </button>
                           ) : null}
                           {bloco.mensagem.content.trim() ? (
-                            <CopiarResposta copiada={respostaCopiada === i} onCopiar={() => {
+                            <CopiarMensagem copiada={mensagemCopiada === i} onCopiar={() => {
                               const filtrado = document.getElementById(`chat-msg-${i}`)?.querySelector<HTMLElement>("[data-resumo-log]")?.dataset.resumoLog;
-                              void copiarResposta(filtrado ?? textoDaResposta, i);
+                              void copiarMensagem(filtrado ?? textoDaResposta, i);
                             }} />
                           ) : null}
                           {bloco.mensagem.content.trim() && !(ocupado && i === blocos.length - 1) ? (
@@ -8212,7 +8767,7 @@ export function ChatIa({
                                 [...blocos.slice(0, i)].reverse().find((b) => b.mensagem.role === "user")?.mensagem.content ?? "",
                               )}
                               resposta={textoDaResposta}
-                              visao={admin ? visao : setor}
+                              visao={bloco.mensagem.agente === "pessoal" || pessoalAberto ? "pessoal" : admin ? visao : setor}
                             />
                           ) : null}
                           {"duracaoMs" in bloco.mensagem && bloco.mensagem.duracaoMs ? (
@@ -8243,13 +8798,94 @@ export function ChatIa({
                   </div>
                 ) : (
                   <div key={i} id={`chat-msg-${i}`} className={`chat-linha usuario${buscaAlvo === i ? " busca-alvo" : ""}`}>
-                    <div className="chat-msg chat-user">
-                      {textoVisivel(bloco.mensagem.content)}
-                    </div>
+                    {edicaoMensagem?.indice === bloco.indiceMensagem ? (
+                      <form className="chat-editar-mensagem" aria-label="Editar mensagem"
+                        onSubmit={(evento) => {
+                          evento.preventDefault();
+                          reenviarMensagemEditada();
+                        }}
+                        onKeyDown={(evento) => {
+                          if (evento.key === "Escape" && !ocupado) {
+                            evento.stopPropagation();
+                            cancelarEdicaoMensagem(i);
+                          }
+                        }}>
+                        <textarea aria-label="Texto da mensagem" autoFocus rows={4} disabled={ocupado}
+                          value={edicaoMensagem.texto}
+                          onChange={(evento) => setEdicaoMensagem({ ...edicaoMensagem, texto: evento.target.value })} />
+                        {bloco.mensagem.referenciaPessoal && (
+                          <label>
+                            <input type="checkbox" checked={edicaoMensagem.manterReferencia} disabled={ocupado}
+                              onChange={(evento) => setEdicaoMensagem({ ...edicaoMensagem, manterReferencia: evento.target.checked })} />
+                            {bloco.mensagem.referenciaPessoal.tipo === "email" ? "Manter o e-mail selecionado" : "Manter a rotina selecionada"}
+                          </label>
+                        )}
+                        {mensagens.slice(bloco.indiceMensagem + 1).some(item => item.role === "user" && !pedidoInterno(item.content)) &&
+                          <p>A conversa seguirá a partir desta mensagem. A versão anterior ficará no histórico.</p>}
+                        <div>
+                          <button type="button" disabled={ocupado} onClick={() => cancelarEdicaoMensagem(i)}>Cancelar</button>
+                          <button type="submit" disabled={ocupado || autorizandoGmail || !edicaoMensagem.texto.trim()}>
+                            {ocupado ? "Reenviando…" : "Salvar e reenviar"}
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="chat-mensagem-usuario">
+                        <div className="chat-msg chat-user">{textoVisivel(bloco.mensagem.content)}</div>
+                        <div className="chat-mensagem-acoes">
+                          {podeChat && !conversaDe && <button type="button" className="chat-acao-mensagem chat-editar-mensagem-botao"
+                            aria-label="Editar mensagem" title="Editar mensagem" disabled={ocupado || autorizandoGmail || faseArquivo === "pendente"}
+                            onClick={() => setEdicaoMensagem({
+                              indice: bloco.indiceMensagem,
+                              texto: textoVisivel(bloco.mensagem.content),
+                              manterReferencia: Boolean(bloco.mensagem.role === "user" && bloco.mensagem.referenciaPessoal),
+                            })}>
+                            <IconeAcaoResposta nome="editar" />
+                          </button>}
+                          <CopiarMensagem tipo="mensagem" copiada={mensagemCopiada === i}
+                            onCopiar={() => void copiarMensagem(textoVisivel(bloco.mensagem.content), i, "mensagem")} />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
 
+              {arquivoPendente && faseArquivo !== "concluido" && (
+                <section className="chat-pessoal-arquivo" aria-label={arquivoPendente.tipo === "regra" ? "Regra do Gmail" : "Mensagens para arquivar"}>
+                  {arquivoPendente.tipo === "regra" ? <ul>
+                    {arquivoPendente.regras.map((regra, i) => <li key={i}>
+                      <strong>Marcador “{regra.marcador}”</strong>
+                      {regra.criterios.map((criterio, j) => {
+                        const assuntos = criterio.query ? Array.from(criterio.query.matchAll(/subject:"([^"]+)"/g), item => item[1]) : [criterio.subject].filter(Boolean);
+                        const detalhes = [criterio.from && `Remetente ${criterio.from}`, assuntos.length && `Assunto contém ${assuntos.join(" e ")}`].filter(Boolean);
+                        return <span key={j}>{detalhes.join(" · ")}</span>;
+                      })}
+                      {!!regra.criterios.length && <small>{regra.arquivar ? "Pula a caixa de entrada para novas mensagens." : "Mantém as novas mensagens na caixa de entrada."}</small>}
+                    </li>)}
+                  </ul> : <ul>
+                    {arquivoPendente.mensagens.map(item => <li key={item.id}><strong>{item.assunto}</strong>{item.de && <small>{item.de}</small>}</li>)}
+                  </ul>}
+                  <button type="button" className="chat-acao" disabled={faseArquivo === "pendente"}
+                    onClick={() => void confirmarNoGmail(arquivoPendente, faseArquivo === "autorizar")}>
+                    {faseArquivo === "pendente" ? "Aguardando Gmail…" : arquivoPendente.tipo === "regra"
+                      ? faseArquivo === "autorizar" ? "Autorizar e aplicar no Gmail" : "Confirmar no Gmail"
+                      : faseArquivo === "autorizar" ? "Autorizar e arquivar no Gmail" : "Confirmar arquivamento"}
+                  </button>
+                </section>
+              )}
+              {!ocupado && !conversaDe && trechoDaPergunta(mensagens).some(gmailPrecisaAutorizar) && (
+                <div className="chat-linha">
+                  <button type="button" className="chat-acao" disabled={autorizandoGmail} onClick={() => void continuarComGmail()}>
+                    {autorizandoGmail ? "Reconectando…" : "Reconectar Gmail"}
+                  </button>
+                </div>
+              )}
+              {rascunhoPendente && <div className="chat-linha">
+                <button type="button" className="chat-acao" disabled={autorizandoGmail} onClick={() => void autorizarRascunhoGmail(rascunhoPendente)}>
+                  {autorizandoGmail ? "Autorizando…" : "Autorizar e guardar rascunho"}
+                </button>
+              </div>}
               {status ? (
                 <div className="chat-linha">
                   <PensandoResposta status={status} />
@@ -8258,9 +8894,10 @@ export function ChatIa({
               {erro ? <p className="chat-erro">{erro}</p> : null}
             </div>
           </div>
+          </>
         )}
 
-        {inicioAberto || configAberta || inteligenciaAberta ? null : (
+        {inicioAberto || configAberta || inteligenciaAberta || pessoalAberto ? null : (
           <div className={`chat-gaveta${consultasAbertas ? " aberta" : ""}${blocos.length > 0 && !consultasAbertas ? " so-seta" : ""}`}>
             <button
               type="button"
@@ -8386,20 +9023,11 @@ export function ChatIa({
                         },
                       ].map((grupo) => {
                         const itens = grupo.itens.filter(sugestaoPermitida);
-                        if (!itens.length && !podeCerebro) return null;
+                        if (!itens.length) return null;
                         return (
                           <div key={grupo.nome || "atalhos"} className="chat-abertura-grupo">
                             {grupo.nome || !pode.relatorio || areaQualidade ? <span>{grupo.nome || "Consultas prontas"}</span> : null}
                             <div className="chat-abertura-opcoes">
-                              {podeCerebro && (
-                                <button type="button" aria-haspopup="dialog" onClick={() => setCerebroAberto(true)}>
-                                  <span className="chat-abertura-icone"><IconeCerebro tamanho={19} /></span>
-                                  <span className="chat-abertura-texto">
-                                    <strong>Cérebro da IA</strong>
-                                    <small>Veja os agentes, as integrações e a memória do Maicon.</small>
-                                  </span>
-                                </button>
-                              )}
                               {comProcesso(
                                 itens,
                                 painel?.processos?.find((item) => item.processo && !/TESTE|DEMU/i.test(item.processo))?.processo ?? "",
@@ -8427,21 +9055,33 @@ export function ChatIa({
         )}
 
         {inicioAberto || configAberta || inteligenciaAberta ? null : <form
-          className="chat-entrada"
+          className={`chat-entrada${mostrarAcoesPessoais ? " chat-entrada-pessoal" : ""}`}
           onSubmit={(e) => {
             e.preventDefault();
-            void enviar(texto);
+            enviarTexto();
           }}
         >
+          {mostrarAcoesPessoais && <div className="chat-coluna chat-pessoal-perguntas" role="group" aria-label="Perguntas rápidas">
+            {PERGUNTAS_RAPIDAS_PESSOAL.map(({ titulo, pergunta }, indice) => (
+              <button key={titulo} type="button" className={indice === 0 ? "chat-pessoal-pergunta-destaque" : undefined}
+                disabled={ocupado || Boolean(texto.trim()) || arquivoGmail?.fase === "pendente"}
+                title={texto.trim() ? "Envie ou limpe a mensagem atual para usar o atalho" : undefined}
+                onClick={() => void enviar(pergunta)}>
+                {indice === 0 && <Icone nome="meudia" tamanho={14} />}
+                {titulo}
+              </button>
+            ))}
+          </div>}
           <div className="chat-coluna">
             <div className="chat-caixa">
               <textarea
                 ref={entradaRef}
                 value={texto}
                 rows={1}
-                placeholder={conversaDe ? `Conversa de ${conversaDe}. Só leitura.` : areaQualidade ? "Digite o código, título ou assunto do procedimento…" : "Pergunte sobre um processo, cliente, atividade ou período…"}
+                placeholder={conversaDe ? `Conversa de ${conversaDe}. Só leitura.` : pessoalAberto ? "Converse com o Maicon Pessoal…" : areaQualidade ? "Digite o código, título ou assunto do procedimento…" : "Pergunte sobre um processo, cliente, atividade ou período…"}
                 disabled={Boolean(conversaDe)}
                 onChange={(e) => {
+                  if (selecaoPessoal.current && !e.target.value.startsWith(selecaoPessoal.current.inicio)) selecaoPessoal.current = null;
                   setTexto(e.target.value);
                   e.target.style.height = "auto";
                   e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
@@ -8449,7 +9089,7 @@ export function ChatIa({
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
-                    void enviar(texto);
+                    enviarTexto();
                   }
                 }}
               />
@@ -8474,6 +9114,7 @@ export function ChatIa({
           </div>
         ) : null}
       </div>
+      {tourAberto && <TourMaicon area={areaTourRef} passos={passosTour} aoFechar={() => setTourAberto(false)} />}
     </div>
   );
 }

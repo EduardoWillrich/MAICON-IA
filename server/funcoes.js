@@ -9,8 +9,8 @@ import { nomeProprio } from "./itensCarga.js";
 import { montarSelect, parseCamposXml, tabelasDaLinha } from "./query.js";
 import { explicarCampoLivre } from "./campoLivre.js";
 import { explicarItensCarga } from "./itensCarga.js";
-import { relacionamentoFinanceiro, relacionamentoPorClassificacao, relacionamentoPorNomes, textoEncarte, textoEncartes, textoRelacionamento } from "./relacionamento.js";
-import { PROCESSO_REAL, SEM_EXCECAO } from "./datasPedido.js";
+import { relacionamentoFinanceiro, relacionamentoPorClassificacao, relacionamentoPorNomes, textoEncarte, textoEncartes, textoRelacionamento, titulosAbertosDoCliente } from "./relacionamento.js";
+import { calendarioAtual, periodoDoTexto, PROCESSO_REAL, SEM_EXCECAO } from "./datasPedido.js";
 import { numeroParaConsulta, concluirAtividadeNoHeadCargo, textoDoPreenchimento } from "./headcargoDesktop.js";
 import { camposPedidos, guardarExigencia, registrarComandoBot, textoComandosBot, exigenciasDoProcesso } from "./comandosBot.js";
 import { requisitosAtividade } from "./requisitosAtividade.js";
@@ -18,7 +18,7 @@ import { pesquisarPassagens } from "./passagens.js";
 import { atividadesDoProcesso, emailDaAtividade, limparNomeAtividade, partesDoNomeAtividade } from "./modeloAtividade.js";
 import { montarPropostaEmail } from "./propostaEmail.js";
 import { operacoesBot, textoTarefa } from "./operacoesBot.js";
-import { consultaDeAtividade } from "./intencaoAtividade.js";
+import { consultaDeAtividade, situacaoPedidaDasAtividades } from "./intencaoAtividade.js";
 import { painelExcecoes } from "./inteligenciaOperacional.js";
 export { perguntaMeuDia } from "./pedidoMeuDia.js";
 
@@ -2498,6 +2498,38 @@ function contraMesDinheiro(atual, anterior) {
   return diff > 0 ? `${texto} a mais que o mês passado` : `${texto} a menos que o mês passado`;
 }
 
+async function pendenciasFinanceirasCliente(pool, cliente) {
+  const termo = termoSeguro(cliente);
+  if (termo.length < 2) return "Informe o nome do cliente para consultar as pendências financeiras.";
+  const resultado = await pool.request()
+    .input("nome", sql.NVarChar(80), termo)
+    .input("busca", sql.NVarChar(82), `%${termo}%`)
+    .query(`
+      SELECT TOP 6 Cli.IdPessoa, LTRIM(RTRIM(Cli.Nome)) AS Nome
+      FROM cad_Pessoa Cli
+      WHERE Cli.Nome LIKE @busca
+        AND EXISTS (SELECT 1 FROM cad_Cliente Cad WHERE Cad.IdPessoa = Cli.IdPessoa)
+      ORDER BY CASE WHEN LTRIM(RTRIM(Cli.Nome)) = @nome THEN 0 ELSE 1 END, Cli.Nome, Cli.IdPessoa`);
+  const escolha = escolherCliente(resultado.recordset, termo);
+  if (escolha.tipo === "vazio") return `Nenhum cliente encontrado para “${termo}”.`;
+  if (escolha.tipo === "ambiguo") {
+    return `Encontrei mais de um cliente para “${termo}”. Informe o nome completo para consultar as pendências financeiras.\n\n${escolha.opcoes.map(({ nome }) => `- ${nome}`).join("\n")}`;
+  }
+  const nome = escolha.cliente.nome;
+  const clientes = resultado.recordset.filter((item) => normalizarCliente(item.Nome) === normalizarCliente(nome));
+  if (clientes.length !== 1) return "Há mais de um cadastro com esse nome. Confirme o cliente no HeadCargo antes da consulta financeira.";
+  const faturas = await titulosAbertosDoCliente(pool, clientes[0].IdPessoa);
+  if (!faturas.length) return `Nenhuma fatura em aberto para **${nome}**.`;
+  const { Abertas, Vencidas } = faturas[0];
+  const linhas = faturas.map((item) => `- Fatura ${String(item.Numero || "sem número").trim()} · ${item.Vencimento ? `${dataCurta(item.Vencimento).slice(0, 10)} · ` : ""}${item.Situacao}`);
+  return [
+    `**Pendências financeiras de ${nome}**`,
+    `Faturas em aberto: **${Abertas}**. Em atraso: **${Vencidas}**.`,
+    ...(Abertas > faturas.length ? [`Exibindo ${faturas.length} de ${Abertas} faturas, por vencimento.`] : []),
+    linhas.join("\n"),
+  ].join("\n\n");
+}
+
 async function painelFinanceiro(pool, args = {}) {
   const inicioMes = "DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1)";
   const sqlComissao = `
@@ -3488,6 +3520,57 @@ async function esperarEstado(pool, id, pronto) {
   return atual;
 }
 
+const situacoesAtividades = {
+  concluidas: ["concluídas", "Ati.Situacao = 4", "Ati.Data_Termino"],
+  pendentes: ["pendentes", "ISNULL(Ati.Situacao, 0) IN (0, 1, 2, 3) AND Ati.Data_Termino IS NULL", "Ati.Previsao_Termino"],
+  atrasadas: ["atrasadas", "ISNULL(Ati.Situacao, 0) IN (0, 1, 2, 3) AND Ati.Data_Termino IS NULL AND Ati.Previsao_Termino < @agora", "Ati.Previsao_Termino"],
+  canceladas: ["canceladas", "Ati.Situacao = 6", "Ati.Data_Termino"],
+  nao_realizadas: ["não realizadas", "Ati.Situacao = 5", "Ati.Data_Termino"],
+  nao_iniciadas: ["não iniciadas", "ISNULL(Ati.Situacao, 0) IN (0, 1)", "Ati.Previsao_Inicio"],
+  nao_concluidas: ["não concluídas", "ISNULL(Ati.Situacao, 0) <> 4", ""],
+  andamento: ["em andamento", "Ati.Situacao = 2", "Ati.Data_Inicio"],
+  espera: ["em espera", "Ati.Situacao = 3", "Ati.Previsao_Termino"],
+  todas: ["do processo", "1 = 1", ""],
+};
+
+async function atividadesPorSituacao(pool, numero, args, codigo, descricao) {
+  const [rotulo, filtro, dataColuna] = situacoesAtividades[args.situacao];
+  const fechada = ["concluidas", "canceladas", "nao_realizadas"].includes(args.situacao);
+  const periodo = periodoDoTexto(String(args.periodo ?? ""), calendarioAtual());
+  if (periodo && !dataColuna) return "Qual data devo usar para filtrar as atividades, início, conclusão ou previsão?";
+  const agora = new Date().toLocaleString("sv-SE", { timeZone: "America/Sao_Paulo" }).replace(" ", "T");
+  const data = dataColuna || "Ati.Previsao_Termino";
+  const r = await pool.request().input("numero", sql.VarChar(40), numero)
+    .input("codigo", sql.VarChar(25), codigo).input("descricao", sql.NVarChar(80), descricao)
+    .input("inicio", sql.VarChar(10), periodo?.inicio ?? "").input("fim", sql.VarChar(10), periodo?.fim ?? "")
+    .input("agora", sql.VarChar(23), agora)
+    .query(`
+      SELECT TOP 30 COALESCE(Tar.Codigo, '') AS Codigo, Tar.Descricao AS Atividade, Ati.Situacao,
+        Res.Nome AS Responsavel, ${data} AS Data, COUNT(*) OVER () AS Total
+      FROM mov_Logistica_House Lhs
+      JOIN mov_Atividade Ati ON Ati.IdProjeto_Atividade = Lhs.IdProjeto_Atividade
+      LEFT JOIN cad_Tarefa Tar ON Tar.IdTarefa = Ati.IdTarefa
+      LEFT JOIN cad_Pessoa Res ON Res.IdPessoa = Ati.IdResponsavel
+      WHERE Lhs.Numero_Processo = @numero AND (${filtro})
+        AND ((@codigo = '' AND @descricao = '') OR (@codigo <> '' AND CAST(Tar.Codigo AS varchar(60)) = @codigo)
+          OR (@descricao <> '' AND CHARINDEX(@descricao, Tar.Descricao) > 0))
+        ${periodo ? `AND ${data} >= CONVERT(date, @inicio) AND ${data} < CONVERT(date, @fim)` : ""}
+      ORDER BY CASE WHEN ${data} IS NULL THEN 1 ELSE 0 END, ${data} ${fechada ? "DESC" : "ASC"}, Ati.IdAtividade`);
+  const linhas = r.recordset;
+  const escopo = `no processo **${numero}**${periodo ? ` — ${periodo.rotulo}` : ""}`;
+  const singular = rotulo.replace(/s$/, "");
+  if (!linhas.length) return `Nenhuma atividade ${args.situacao === "todas" ? "encontrada" : singular} ${escopo}.`;
+  const total = Number(linhas[0].Total) || linhas.length;
+  const titulo = `${total} ${total === 1 ? "atividade" : "atividades"}${args.situacao === "todas" ? "" : ` ${total === 1 ? singular : rotulo}`} ${escopo}.`;
+  if (args.somenteTotal === true) return titulo;
+  const dataTitulo = { concluidas: "Conclusão", canceladas: "Cancelamento", nao_realizadas: "Encerramento", andamento: "Início" }[args.situacao] || "Previsão";
+  const descricaoSituacao = ["Ainda não iniciada", "Ainda não iniciada", "Em andamento", "Em espera", "Concluída", "Não realizada", "Cancelada"];
+  const celula = valor => String(valor || "—").trim().replace(/\|/g, "/").replace(/\s+/g, " ");
+  const tabela = linhas.map(linha => `| ${[linha.Codigo, linha.Atividade, descricaoSituacao[linha.Situacao ?? 0], linha.Responsavel, dataCurta(linha.Data)].map(celula).join(" | ")} |`);
+  return [titulo, `| Código | Atividade | Situação | Responsável | ${dataTitulo} |\n| --- | --- | --- | --- | --- |\n${tabela.join("\n")}`,
+    total > linhas.length ? `Mostrei ${linhas.length} de ${total} atividades.` : ""].filter(Boolean).join("\n\n");
+}
+
 async function andamentoAtividade(pool, args, ctx) {
   const bruto = String(args.numero ?? "");
   const pedidoTeste = numeroParaConsulta(bruto, ehAdmin(ctx));
@@ -3504,6 +3587,9 @@ async function andamentoAtividade(pool, args, ctx) {
   const restaurar = args.restaurar === true || args.restaurar === "true" || args.restaurar === 1 || botao === "RESTAURAR";
   const outroBotao = botao && botao !== "CONCLUIR" && botao !== "RESTAURAR" ? botao : "";
   if (!numero) throw new Error("Informe o número do processo, como IM5328-26.");
+  if (!concluir && !restaurar && !outroBotao && !args.requisitos && Object.hasOwn(situacoesAtividades, args.situacao)) {
+    return atividadesPorSituacao(pool, numero, args, codigo, descricao);
+  }
   if (concluir && !codigo && !descricao) throw new Error("Diga o nome da atividade que deve ser concluída.");
   if (restaurar && !codigo && !descricao) throw new Error("Diga o nome da atividade que deve ser restaurada.");
   if (outroBotao && !codigo && !descricao) throw new Error(`Diga o nome da atividade para ${outroBotao.toLowerCase()}.`);
@@ -3803,7 +3889,13 @@ export async function executarFuncao(pool, nome, args, ctx) {
     throw new Error("A área de Atividades está disponível para consulta.");
   }
   if (consultaDeAtividade(ctx.pergunta) && ["comando_bot", "andamento_atividade"].includes(nome)) {
-    return embalagem(await andamentoAtividade(pool, { numero: dados.numero, codigo: dados.codigo, pendentes: dados.pendentes, requisitos: dados.requisitos === true || /o que falta|o que precisa|requisit|obrigat/i.test(ctx.pergunta) }, ctx));
+    return embalagem(await andamentoAtividade(pool, {
+      numero: dados.numero, codigo: dados.codigo, pendentes: dados.pendentes,
+      situacao: situacaoPedidaDasAtividades(ctx.pergunta) || dados.situacao,
+      periodo: ctx.pergunta || dados.periodo,
+      somenteTotal: dados.somenteTotal,
+      requisitos: dados.requisitos === true || /o que falta|o que precisa|requisit|obrigat/i.test(ctx.pergunta),
+    }, ctx));
   }
   if (consultaDeAtividade(ctx.pergunta) && nome === "tarefa_bot" && (dados.executar === true || ["executar", "retomar"].includes(dados.acao))) throw new Error("O pedido é uma consulta. Não execute alterações para descobrir o que falta na atividade.");
   if (["tarefa_bot", "rotina_bot", "painel_excecoes", "regras_bot"].includes(nome)) return embalagem(await ferramentasOperacionais(pool, nome, dados, ctx));
@@ -3848,7 +3940,13 @@ export async function executarFuncao(pool, nome, args, ctx) {
   if (nome === "painel_ti") return embalagem(await painelTi(pool, dados, ctx));
   if (nome === "log_recente") return embalagem(await logRecente(pool, dados, ctx));
   if (nome === "monitoramentos_alterados") return embalagem(await monitoramentosAlterados(pool, dados, ctx));
-  if (nome === "painel_financeiro") return embalagem(await painelFinanceiro(pool, dados));
+  if (nome === "painel_financeiro") {
+    if (dados.foco === "pendencias_cliente") {
+      if (recorte.visao !== "financeiro" || recorte.soVinculados) throw new Error("Sua conta não tem acesso às pendências financeiras do cliente neste recorte.");
+      return embalagem(await pendenciasFinanceirasCliente(pool, dados.cliente));
+    }
+    return embalagem(await painelFinanceiro(pool, dados));
+  }
   if (nome === "relacionamento_clientes") return embalagem(await relacionamentoClientes(pool, dados));
   if (nome === "taxas_processo") return embalagem(await taxasProcesso(pool, dados, ctx));
   if (nome === "passagens_aereas") return embalagem(await pesquisarPassagens(dados));

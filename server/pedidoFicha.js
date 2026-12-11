@@ -42,7 +42,7 @@ function pareceNomeDeCliente(texto) {
   if (nome.length < 2 || nome.length > 120) return false;
   if (/[?\n]/.test(nome)) return false;
   if (/\b[A-Za-z]{1,4}\d{2,6}-\d{2}\b/.test(nome)) return false;
-  if (/^(qual|quais|como|monte|mostre|liste|quem|quero|preciso|pode)\b/i.test(nome)) return false;
+  if (/^(qual|quais|como|monte|mostre|liste|quem|quero|preciso|pode|fa[çc]a|gere|crie|prepare|envie|mande|me\s+(?:mostre|traga|mande))\b/i.test(nome)) return false;
   return /\p{L}{2}/u.test(nome);
 }
 
@@ -58,8 +58,8 @@ export function pedidoRelacionamento(texto) {
 
 export function pedidoFichaCliente(mensagens) {
   const todos = Array.isArray(mensagens) ? mensagens : [];
-  const usuarios = todos.filter((item) => item?.role === "user");
-  const ultimo = String(usuarios.at(-1)?.content ?? "").trim();
+  const indice = todos.findLastIndex(item => item?.role === "user");
+  const ultimo = String(todos[indice]?.content ?? "").trim();
   if (!ultimo) return null;
   if (pedeAssuntoFicha(ultimo)) {
     const nome = nomeCitadoNaFicha(ultimo);
@@ -67,10 +67,13 @@ export function pedidoFichaCliente(mensagens) {
     return { perguntar: true };
   }
   if (!pareceNomeDeCliente(ultimo)) return null;
-  const anterior = String(usuarios.at(-2)?.content ?? "");
-  if (pedeAssuntoFicha(anterior)) return { cliente: ultimo };
-  const ajuda = [...todos].reverse().find((item) => item?.role === "assistant" && String(item.content ?? "").trim());
-  if (/qual cliente|qual deles voc[eê] quer na ficha|encontrei mais de um cliente/i.test(String(ajuda?.content ?? ""))) {
+  const anteriores = todos.slice(0, indice);
+  const indiceAnterior = anteriores.findLastIndex(item => item?.role === "user");
+  const anterior = String(anteriores[indiceAnterior]?.content ?? "");
+  const ajuda = anteriores.slice(indiceAnterior + 1).findLast(item => item?.role === "assistant" && String(item.content ?? "").trim());
+  const resposta = String(ajuda?.content ?? "");
+  if (/\bqual (?:cliente|deles)\b[^?\n]*\bna ficha\b/i.test(resposta) ||
+      (pedeAssuntoFicha(anterior) && !nomeCitadoNaFicha(anterior) && (!ajuda || /qual cliente|qual (?:[ée] )?o nome|informe o nome/i.test(resposta)))) {
     return { cliente: ultimo };
   }
   return null;

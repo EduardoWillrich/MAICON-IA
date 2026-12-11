@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { executarFuncao } from "../server/funcoes.js";
 import { lerPagamento, montarEncarte, nivelDaClassificacao, niveisPedidos, relacionamentoPorNomes, textoEncarte } from "../server/relacionamento.js";
+import { pedidoPendenciasFinanceiras } from "../shared/agentesIa.js";
 
 function poolFalso(responder) {
   const consultas = [];
@@ -161,4 +162,29 @@ test("o painel financeiro traz o encarte bronze em atraso", async () => {
   assert.match(resultado.texto, /Relacionamento com o cliente/);
   assert.match(resultado.texto, /"nivel":"bronze"/);
   assert.match(resultado.texto, /2 faturas em atraso/);
+});
+
+test("pendências do cliente na visão financeira consultam faturas em aberto", async () => {
+  const pergunta = "quero saber quais a pendencias do cliente master agro";
+  const filtro = pedidoPendenciasFinanceiras(pergunta, "financeiro");
+  assert.deepEqual(filtro, { cliente: "master agro" });
+  assert.equal(pedidoPendenciasFinanceiras(pergunta, "comercial"), null);
+  assert.equal(pedidoPendenciasFinanceiras("Pendências operacionais do cliente master agro", "financeiro"), null);
+  const pool = poolFalso((item, passo) => {
+    if (passo === 1) {
+      assert.equal(item.inputs.busca, "%master agro%");
+      return [{ IdPessoa: 32, Nome: "Master Agroindustrial S/A" }];
+    }
+    assert.equal(item.inputs.id, 32);
+    assert.match(item.comando, /Fat\.Data_Cancelamento IS NULL/);
+    assert.match(item.comando, /WHERE Cli\.IdPessoa = @id AND ISNULL\(Fat\.Em_Aberto, 0\) = 1/);
+    return [{ Numero: "FAT-88", Vencimento: new Date("2026-11-20T12:00:00Z"), Abertas: 18, Vencidas: 7, Situacao: "Em atraso" }];
+  });
+  const args = { foco: "pendencias_cliente", cliente: filtro.cliente };
+  const resultado = await executarFuncao(pool, "painel_financeiro", args, ctxDe({ visao: "financeiro" }));
+  assert.match(resultado.texto, /Faturas em aberto: \*\*18\*\*\. Em atraso: \*\*7\*\*/);
+  assert.match(resultado.texto, /FAT-88/);
+  assert.doesNotMatch(resultado.texto, /vendedor|comiss[aã]o|encarte/i);
+  await assert.rejects(executarFuncao(pool, "painel_financeiro", args,
+    ctxDe({ visao: "financeiro", soVinculados: true })), /não tem acesso/);
 });

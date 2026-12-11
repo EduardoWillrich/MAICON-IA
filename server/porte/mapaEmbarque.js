@@ -237,6 +237,7 @@ export async function consultarMapaEmbarque(pool, numero, contexto, processo, de
   const eventosTracking=tracking.recordset.map(({lat,lon,...evento})=>({...evento,fonte:"Tracking HeadCargo",
     coords:lat!=null&&lon!=null&&Math.abs(lat)<=90&&Math.abs(lon)<=180&&(lat!==0||lon!==0)?[lat,lon]:null}));
   return {...resumo,trechos:trechos.map((trecho,i)=>({...trecho,rota:rotas[i]})),
+    armadoresPorRota:contexto.acoesInteligencia?.includes("armadores_rota") === true,
     historico:historicoPrevisoes(trechos,historico.recordset.slice(-500)),historicoLimitado:historico.recordset.length>500,
     eventosTracking,posicao:eventosTracking.find(e=>e.coords)??null,
     ais:contexto.acoesInteligencia?.includes("mapa_ais") === false ? null : rastrearTrechoMaritimo(resumo)};

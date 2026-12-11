@@ -40,6 +40,7 @@ export async function pedirOpenAI(chave, corpo, aoTexto, sinal) {
       temperature: Number.isFinite(temperatura) ? temperatura : 0.3,
       ...(Number.isInteger(maxTokens) && maxTokens > 0 ? { max_completion_tokens: maxTokens } : {}),
       ...(tools.length ? { tools } : {}),
+      ...(tools.length && corpo.parallel_tool_calls === false ? { parallel_tool_calls: false } : {}),
       ...(tools.length && corpo.tool_choice ? { tool_choice: corpo.tool_choice } : {}),
       ...(corpo.response_format ? { response_format: corpo.response_format } : {}),
     }),

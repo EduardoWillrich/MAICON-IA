@@ -3,8 +3,8 @@ import { LIMITE_EVENTOS_AVISO, normalizarCadastro, normalizarEventos } from "./n
 import { montarRelatorio, nomeDaChave } from "./relatorio";
 import type { LogPdf } from "./PdfHistorico";
 import type { CadastroAtual, ChavePrimaria, EventoLog, FiltrosLog, TipoLog } from "./types";
-import { lerTokenGmail } from "./sessao";
-import { garantirEnvioGmail, renovarTokenGmail } from "./tokenGmail";
+import { contextoDaSessao, lerTokenGmailValido, sessaoAindaAtual } from "./sessao";
+import { garantirEnvioGmail } from "./tokenGmail";
 import { consultaInteligencia } from "./consultaInteligencia";
 
 const API = "";
@@ -160,20 +160,63 @@ function conversaDaConsulta() {
   }
 }
 
+const acoesPessoais = new Map([
+  ["listar_tarefas_pessoais", "listar"], ["criar_tarefa_pessoal", "criar"], ["concluir_tarefa_pessoal", "concluir"],
+  ["salvar_preferencia_pessoal", "lembrar"], ["esquecer_preferencia_pessoal", "esquecer"],
+  ["meu_dia_pessoal", "meu_dia"], ["listar_preferencias_pessoais", "preferencias"],
+  ["listar_rotinas_pessoais", "listar_rotinas"], ["criar_rotina_pessoal", "criar_rotina"], ["editar_rotina_pessoal", "editar_rotina"],
+  ["listar_acompanhamentos_pessoais", "listar_acompanhamentos"], ["acompanhar_resposta_gmail", "acompanhar"],
+  ["preparar_rascunho_pessoal", "rascunho"],
+  ["ler_email_para_rascunho", "contexto_rascunho"],
+]);
+
 export async function executarFerramentaIa(
   nome: string,
   args: Record<string, unknown>,
   sinal?: AbortSignal,
   conta?: { email?: string; nome?: string; visao?: string },
 ): Promise<string> {
+  const acaoPessoal = acoesPessoais.get(nome);
+  if (acaoPessoal) {
+    const usaGmail = acaoPessoal === "meu_dia" || typeof args.emailId === "string";
+    const token = usaGmail ? lerTokenGmailValido() : "";
+    const resposta = await fetch(`${API}/api/pessoal`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: sinal,
+      body: JSON.stringify({ ...args, acao: acaoPessoal, ...(token ? { token } : {}) }),
+    });
+    const dados = await resposta.json();
+    if (acaoPessoal === "rascunho" && dados.code === "gmail_modify_required") {
+      return JSON.stringify({ gmailRascunhoAutorizar: true, oauthDuravel: dados.oauthDuravel === true });
+    }
+    if (dados.code === "gmail_auth_required") {
+      return JSON.stringify({ gmailPrecisaAutorizar: true, oauthDuravel: dados.oauthDuravel === true, texto: "Autorize a leitura do Gmail para continuar com a conta conectada." });
+    }
+    if (!resposta.ok) throw new Error(dados.erro || "Não foi possível realizar a ação pessoal.");
+    if (acaoPessoal === "meu_dia" && args.resumo === true) {
+      const dia = dados as {
+        tarefas: { titulo: string; prazo: string | null }[];
+        emails: { assunto: string; de: string }[] | null;
+        acompanhamentos: { titulo: string; prazo: string; estado: string; visto: number }[];
+        gmailLeituraPendente?: boolean;
+      };
+      return JSON.stringify({
+        tarefas: dia.tarefas.slice(0, 10).map(({ titulo, prazo }) => ({ titulo, prazo })),
+        emails: dia.emails?.slice(0, 6).map(({ assunto, de }) => ({ assunto, de })) ?? null,
+        acompanhamentos: dia.acompanhamentos.filter(item => item.estado === "sem_resposta" && !item.visto)
+          .slice(0, 5).map(({ titulo, prazo }) => ({ titulo, prazo })),
+        gmailLeituraPendente: dia.gmailLeituraPendente === true,
+      });
+    }
+    return JSON.stringify(dados);
+  }
   if (nome === "inteligencia_maicon") {
-    const {acao,numero,termo,dias,de,ate,modalidade,filtro,pergunta}=args;
+    const {acao,numero,termo,dias,de,ate,modalidade,filtro,pergunta,origem,destino}=args;
     let d: {
       processo?:string;ultimo?:unknown;emTransito?:boolean;trechos?:unknown[];
       linhas?:unknown[];tabelas?:{titulo:string;linhas:unknown[]}[];fontes?:unknown[];
     };
     try {
-      d=await consultaInteligencia({acao,numero,termo,dias,de,ate,modalidade,filtro,pergunta},{sinal});
+      d=await consultaInteligencia({acao,numero,termo,dias,de,ate,modalidade,filtro,pergunta,origem,destino},{sinal});
     } catch(erro) {
       if(sinal?.aborted)throw erro;
       return `Erro: ${erro instanceof Error?erro.message:"Consulta indisponível."}`;
@@ -181,6 +224,11 @@ export async function executarFerramentaIa(
     const ferramenta=typeof acao==="string"?acao:"";
     const link=`/inteligencia?ferramenta=${encodeURIComponent(ferramenta)}&processo=${encodeURIComponent(typeof numero==="string"?numero:"")}`;
     if(acao==="mapa")return JSON.stringify({processo:d.processo,ultimo:d.ultimo,emTransito:d.emTransito,trechos:d.trechos?.length,link});
+    if(acao==="armadores_rota") {
+      const params = new URLSearchParams({ferramenta:acao});
+      for (const [campo, valor] of Object.entries({origem,destino,de,ate})) if (typeof valor === "string") params.set(campo, valor);
+      return JSON.stringify({...d, acao, link:`/inteligencia?${params}`});
+    }
     const limitar = (linhas:unknown[]) => ({linhas:linhas.slice(0,15),registrosRetornados:linhas.length});
     return JSON.stringify({...d,
       ...(Array.isArray(d.linhas)?limitar(d.linhas):{}),
@@ -229,14 +277,7 @@ export async function executarFerramentaIa(
     "aprendizado_bot",
   ]);
   if (funcoesProntas.has(nome)) {
-    let token = "";
-    if (nome === "montar_proposta") {
-      try {
-        token = (await renovarTokenGmail()) || lerTokenGmail();
-      } catch {
-        token = lerTokenGmail();
-      }
-    }
+    const token = nome === "montar_proposta" ? lerTokenGmailValido() : "";
     const resp = await fetch(`${API}/api/ia/funcoes`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -293,19 +334,17 @@ export async function executarFerramentaIa(
       const numero = texto(args.numero).toUpperCase();
       if (/^[A-Z]{1,4}\d{2,6}-\d{2}$/.test(numero)) {
         try {
-          const token = lerTokenGmail();
-          if (token) {
-            const extra = await fetch(`${API}/api/gmail/resumo`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              signal: sinal,
-              body: JSON.stringify({ token, email: conta?.email, visao: conta?.visao, processo: numero }),
-            });
-            const lido = await extra.json();
-            const trecho = typeof lido.texto === "string" ? lido.texto.trim() : "";
-            if (extra.ok && trecho && !/não foi autorizada|expirou|recusou|desligada/i.test(trecho)) {
-              pacote.texto = [pacote.texto, trecho].filter(Boolean).join("\n\n");
-            }
+          const token = lerTokenGmailValido();
+          const extra = await fetch(`${API}/api/gmail/resumo`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: sinal,
+            body: JSON.stringify({ token, email: conta?.email, visao: conta?.visao, processo: numero }),
+          });
+          const lido = await extra.json();
+          const trecho = typeof lido.texto === "string" ? lido.texto.trim() : "";
+          if (extra.ok && trecho && !/não foi autorizada|expirou|recusou|desligada/i.test(trecho)) {
+            pacote.texto = [pacote.texto, trecho].filter(Boolean).join("\n\n");
           }
         } catch {
           /* a ficha segue sem a caixa de entrada */
@@ -315,46 +354,57 @@ export async function executarFerramentaIa(
     return JSON.stringify(pacote);
   }
   if (nome === "emails_gmail") {
-    const semAcesso =
-      "A caixa de e-mail ainda não está ligada nesta conta. Entre com o Google uma vez, marcando a leitura dos e-mails. Depois disso a IA usa a mesma sessão, sem pedir login de novo.";
-    const pedirResumo = (token: string) =>
-      fetch(`${API}/api/gmail/resumo`, {
+    const contexto = contextoDaSessao();
+    const pedirResumo = async (token?: string) => {
+      sinal?.throwIfAborted();
+      if (!sessaoAindaAtual(contexto)) throw new Error("A conta ativa mudou durante a consulta ao Gmail.");
+      const resposta = await fetch(`${API}/api/gmail/resumo`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: sinal,
         body: JSON.stringify({
-          token,
-          email: conta?.email,
+          ...(token ? { token } : {}),
           visao: conta?.visao,
           processo: texto(args.processo),
+          busca: texto(args.busca),
           documentos: args.documentos === true,
         }),
       });
-    let token = "";
-    try {
-      token = (await renovarTokenGmail()) || lerTokenGmail();
-    } catch {
-      token = lerTokenGmail();
-    }
-    if (!token) return semAcesso;
-    let resp = await pedirResumo(token);
-    let dados = await resp.json().catch(() => ({}));
-    const textoResposta = typeof dados.texto === "string" ? dados.texto : typeof dados.erro === "string" ? dados.erro : "";
-    if (/expirou|não foi autorizada|nao foi autorizada/i.test(textoResposta)) {
-      try {
-        const novo = await renovarTokenGmail(true);
-        if (novo && novo !== token) {
-          resp = await pedirResumo(novo);
-          dados = await resp.json().catch(() => ({}));
-        }
-      } catch {
-        /* mantém a resposta da tentativa com o token salvo */
-      }
-    }
-    const textoFinal = typeof dados.texto === "string" ? dados.texto : "";
-    if (!resp.ok) return typeof dados.erro === "string" && dados.erro ? dados.erro : semAcesso;
-    if (/não foi autorizada|nao foi autorizada/i.test(textoFinal)) return semAcesso;
-    return JSON.stringify({ texto: textoFinal, sql: "", linhas: [] });
+      const dados = await resposta.json().catch(() => ({}));
+      if (!sessaoAindaAtual(contexto)) throw new Error("A conta ativa mudou durante a consulta ao Gmail.");
+      const mensagem = typeof dados.erro === "string" ? dados.erro : typeof dados.texto === "string" ? dados.texto : "";
+      const precisaAutorizar = dados.code === "gmail_auth_required" || (resposta.ok && /^(?:a (?:sessão|leitura)|o login atual).*\bGmail\b.*(?:expirou|autorizada)|^O login atual não inclui a leitura do Gmail/i.test(mensagem));
+      return { ok: resposta.ok, mensagem, precisaAutorizar, oauthDuravel: dados.oauthDuravel === true, mensagensGmail: Array.isArray(dados.mensagensGmail) ? dados.mensagensGmail : undefined };
+    };
+    const retorno = await pedirResumo(lerTokenGmailValido());
+    if (retorno.precisaAutorizar) return JSON.stringify({
+      gmailPrecisaAutorizar: true, oauthDuravel: retorno.oauthDuravel,
+      texto: "Use o botão Reconectar Gmail para voltar a ler e-mails com a conta ativa no Maicon.",
+    });
+    if (!retorno.ok) throw new Error(retorno.mensagem || "Não consegui acessar o Gmail agora.");
+    return JSON.stringify({ texto: retorno.mensagem, mensagensGmail: retorno.mensagensGmail, sql: "", linhas: [] });
+  }
+  if (nome === "preparar_arquivo_gmail") {
+    const token = lerTokenGmailValido();
+    const resposta = await fetch(`${API}/api/pessoal/gmail/arquivo/previa`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: sinal,
+      body: JSON.stringify({ ids: args.ids, ...(token ? { token } : {}) }),
+    });
+    const dados = await resposta.json().catch(() => ({}));
+    if (dados.code === "gmail_auth_required") return JSON.stringify({ gmailPrecisaAutorizar: true, oauthDuravel: dados.oauthDuravel === true, texto: "Autorize a leitura da conta conectada para preparar a prévia." });
+    if (!resposta.ok) throw new Error(dados.erro || "Não consegui preparar o arquivamento.");
+    return JSON.stringify(dados.previa
+      ? { gmailArquivo: dados.previa, texto: "Prévia pronta. Aguarde a confirmação da pessoa." }
+      : { texto: "Essas mensagens já estão fora da caixa de entrada." });
+  }
+  if (nome === "preparar_regra_gmail") {
+    const resposta = await fetch(`${API}/api/pessoal/gmail/regra/previa`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: sinal,
+      body: JSON.stringify(args),
+    });
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) throw new Error(dados.erro || "Não consegui preparar a regra do Gmail.");
+    return JSON.stringify({ gmailRegra: dados.previa, texto: "Prévia da regra pronta. Aguarde a confirmação da pessoa." });
   }
   if (nome === "enviar_followup") {
     const numero = texto(args.numero).toUpperCase();

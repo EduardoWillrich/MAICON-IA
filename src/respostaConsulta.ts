@@ -59,6 +59,13 @@ function celulasMarkdown(linha: string): string[] {
   return texto.replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/);
 }
 
+export function cabecalhoTabelaMarkdown(linha: string, proxima = ""): string[] {
+  const separador = celulasMarkdown(proxima);
+  if (!separador.length || !separador.every(c => /^\s*:?-+:?\s*$/.test(c))) return [];
+  const cabecalho = celulasMarkdown(linha);
+  return cabecalho.length === separador.length ? cabecalho : [];
+}
+
 function valorComparavel(valor: unknown): string {
   const exibido = valor instanceof Date ? valor.toISOString() : String(valor ?? "");
   const texto = formatarDatasNoTexto(exibido).trim()
@@ -133,22 +140,19 @@ export function semDadosRepetidos(texto: string, linhas: LinhaConsulta[]): strin
         const grupo = [item,...ls.slice(i+1,fim+1)].join("\n").toLowerCase();
         if (correspondencias.some(r => campos.length === 1 || campos.slice(1).some(c => r[c] != null && String(r[c]).trim() && grupo.includes(String(r[c]).trim().toLowerCase())))) { i = fim; continue; }
       }
-      const separador = celulasMarkdown(ls[i+1] || "");
-      if (separador.length && separador.every(c => /^\s*:?-+:?\s*$/.test(c))) {
-        const cabecalho = celulasMarkdown(l);
-        if (cabecalho.length === separador.length) {
-          const corpo: string[][] = [];
-          let fim = i + 1;
-          while (fim + 1 < ls.length) {
-            const linha = celulasMarkdown(ls[fim + 1]);
-            if (!linha.length) break;
-            corpo.push(linha);
-            fim++;
-          }
-          if (!repeteTabela(cabecalho, corpo, campos, linhas)) saida.push(...ls.slice(i, fim + 1));
-          i = fim;
-          continue;
+      const cabecalho = cabecalhoTabelaMarkdown(l, ls[i + 1]);
+      if (cabecalho.length) {
+        const corpo: string[][] = [];
+        let fim = i + 1;
+        while (fim + 1 < ls.length) {
+          const linha = celulasMarkdown(ls[fim + 1]);
+          if (!linha.length) break;
+          corpo.push(linha);
+          fim++;
         }
+        if (!repeteTabela(cabecalho, corpo, campos, linhas)) saida.push(...ls.slice(i, fim + 1));
+        i = fim;
+        continue;
       }
       const dado = l.match(campoNoInicio || /$a/);
       if (dado) {

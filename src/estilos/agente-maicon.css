@@ -1,0 +1,148 @@
+.agent {
+  --s: 40px;
+  --agent-logo: #fff;
+  --agent-accent: var(--reply-accent);
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--s);
+  height: var(--s);
+  isolation: isolate;
+}
+html.tema-claro .agent { --agent-logo: #000; }
+.agent > span {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.agent > .halo {
+  z-index: -1;
+  inset: calc(var(--s) * -0.3);
+  background: radial-gradient(closest-side,
+    color-mix(in srgb, var(--agent-accent) 23%, transparent),
+    color-mix(in srgb, var(--agent-accent) 10%, transparent) 57%,
+    transparent);
+  will-change: transform, opacity;
+  animation: agente-respira 4.2s ease-in-out infinite;
+}
+.agent > .core {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--reply-surface);
+  will-change: transform, opacity;
+}
+.agent > .ring {
+  inset: calc(var(--s) * -0.09);
+  background: conic-gradient(transparent 0 18%, var(--agent-accent) 53%, transparent 76%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
+  opacity: 0;
+  will-change: transform, opacity;
+}
+.agent > .wave {
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--agent-accent) 55%, transparent);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+.agent > .logo {
+  inset: 20%;
+  border-radius: 0;
+}
+.agent .logo svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  will-change: transform, opacity;
+}
+.agent .logo .dia { transform-origin: 50% 20%; }
+.agent .logo .wing { transform-origin: 50% 46%; }
+.agent .logo .chev { transform-origin: 50% 66%; }
+.agent .logo path {
+  fill: var(--agent-logo);
+  stroke: var(--agent-logo);
+  stroke-width: 14;
+  stroke-linejoin: round;
+}
+
+.agent[data-state="idle"] > .halo { opacity: 0; animation: none; }
+.agent[data-state="idle"] .logo .dia { animation: agente-flutua 4.2s ease-in-out infinite; }
+
+.agent[data-state="thinking"] > .halo { animation-duration: 1.6s; }
+.agent[data-state="thinking"] > .ring { opacity: .8; animation: agente-gira 2.8s linear infinite; }
+.agent[data-state="thinking"] .logo svg { animation: agente-pensa 1.4s ease-in-out infinite; }
+.agent[data-state="thinking"] .logo .wing { animation-delay: 0.18s; }
+.agent[data-state="thinking"] .logo .chev { animation-delay: 0.36s; }
+
+.agent[data-state="speaking"] > .ring { opacity: .55; animation: agente-gira 5s linear infinite; }
+.agent[data-state="speaking"] > .core { animation: marca-orbit 12s linear infinite, agente-fala 0.5s ease-in-out infinite alternate; }
+.agent[data-state="speaking"] > .wave { animation: agente-onda 1.6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite; }
+.agent[data-state="speaking"] > .w2 { animation-delay: 0.8s; }
+.agent[data-state="speaking"] .logo .wing,
+.agent[data-state="speaking"] .logo .chev { animation: agente-voz 0.42s ease-in-out infinite alternate; }
+.agent[data-state="speaking"] .logo .chev { animation-delay: 0.21s; }
+
+.agent[data-state="intro"] > .core { animation: marca-orbit 12s linear infinite, agente-surge 0.6s cubic-bezier(0.34, 1.4, 0.64, 1) both; }
+.agent[data-state="intro"] > .halo { animation: agente-acende 1.2s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both; }
+.agent[data-state="intro"] > .ring { animation: agente-varre 1.2s cubic-bezier(0.33, 1, 0.68, 1) 0.2s both; }
+.agent[data-state="intro"] > .wave { animation: agente-onda 0.8s cubic-bezier(0.2, 0.6, 0.3, 1) 0.55s forwards; }
+.agent[data-state="intro"] .logo svg { animation: 0.65s cubic-bezier(0.16, 1, 0.3, 1) both; }
+.agent[data-state="intro"] .logo .dia { animation-name: agente-cai; animation-delay: 0.3s; }
+.agent[data-state="intro"] .logo .wing { animation-name: agente-abre; animation-delay: 0.4s; }
+.agent[data-state="intro"] .logo .chev { animation-name: agente-sobe; animation-delay: 0.5s; }
+
+@keyframes agente-respira {
+  0%, 100% { opacity: 0.45; transform: scale(0.92); }
+  50% { opacity: 0.75; transform: scale(1.05); }
+}
+@keyframes agente-gira {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes agente-flutua {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(calc(var(--s) * -0.04)); }
+}
+@keyframes agente-pensa {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  40% { opacity: 0.4; transform: scale(0.86); }
+}
+@keyframes agente-fala { to { transform: scale(1.05); } }
+@keyframes agente-voz { to { transform: scale(1.08); } }
+@keyframes agente-onda {
+  from { opacity: 0.55; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.6); }
+}
+@keyframes agente-surge {
+  from { opacity: 0; transform: scale(0.55); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes agente-acende {
+  from { opacity: 0; transform: scale(0.5); }
+  to { opacity: 0.45; transform: scale(0.92); }
+}
+@keyframes agente-varre {
+  from { opacity: 0; transform: rotate(0deg); }
+  45% { opacity: 1; }
+  to { opacity: 0.35; transform: rotate(360deg); }
+}
+@keyframes agente-cai {
+  from { opacity: 0; transform: translateY(calc(var(--s) * -0.18)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes agente-abre {
+  from { opacity: 0; transform: scaleX(0.3); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+@keyframes agente-sobe {
+  from { opacity: 0; transform: translateY(calc(var(--s) * 0.14)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent > *, .agent .logo svg { animation: none !important; }
+}

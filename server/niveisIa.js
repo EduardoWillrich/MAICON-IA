@@ -4,19 +4,25 @@ const RESTRICOES = {
 const NIVEIS = {
   consulta: {...RESTRICOES,verChat:true,verPendencias:true,verInteligencia:true,fazerRelatorio:false},
   analise: {...RESTRICOES,verChat:true,verPendencias:true,verInteligencia:true,fazerRelatorio:true},
-  bloqueado: {...RESTRICOES,verChat:false,verPendencias:false,verInteligencia:false,fazerRelatorio:false},
+  bloqueado: {...RESTRICOES,verChat:false,verPessoal:false,verPendencias:false,verInteligencia:false,fazerRelatorio:false},
 };
 
 export function nivelIaDe(nivel) {
   return Object.hasOwn(NIVEIS,nivel)?nivel:"personalizado";
 }
 
+export function acessoNoSetor(acesso, setor) {
+  if (acesso.papel === "admin" || setor !== "qualidade") return acesso;
+  return { ...acesso, ...RESTRICOES, verPessoal: false, verPendencias: false, verInteligencia: false, fazerRelatorio: false };
+}
+
 export function acessoEfetivoIa(acesso) {
   if (acesso.removida) return {...acesso,...NIVEIS.bloqueado};
-  if (acesso.papel==="admin") return {...acesso,nivelIa:"administrador",verChat:true,verLog:true,verMemoria:true,
+  if (acesso.papel==="admin") return {...acesso,nivelIa:"administrador",verChat:true,verPessoal:acesso.adminFixo || acesso.verPessoal!==false,verLog:true,verMemoria:true,
     verPendencias:true,verInteligencia:true,verConsulta:true,fazerLog:true,fazerMemoria:true,fazerSql:true,fazerRelatorio:true};
   const nivelIa=nivelIaDe(acesso.nivelIa);
-  return {...acesso,...NIVEIS[nivelIa],nivelIa};
+  const efetivo = {...acesso,...NIVEIS[nivelIa],nivelIa};
+  return acessoNoSetor({...efetivo, verPessoal: efetivo.verChat === true && efetivo.verPessoal !== false}, efetivo.setorManual);
 }
 
 export function permissaoDaFerramenta(acesso,nome) {
@@ -33,15 +39,22 @@ export function permissaoDaFerramenta(acesso,nome) {
 export function permissaoDaRotaIa(acesso, caminho, metodo, acao) {
   if (["/sessao","/acesso","/conexao/teste"].includes(caminho)) return true;
   if (acesso.removida || acesso.nivelIa==="bloqueado") return false;
+  if (/^\/pessoal(?:\/|$)/.test(caminho)) return acesso.verPessoal === true;
   if (acesso.papel==="admin") return true;
+  if (caminho==="/gmail/leitura/autorizacao") return acesso.verChat === true;
   if (caminho==="/modelos-impressao") return acesso.verChat && acesso.fazerRelatorio;
   if (/^\/(chat$|procedimentos$|ia\/funcoes$|conversas(?:\/|$)|receitas$)/.test(caminho)) return acesso.verChat;
   if (caminho==="/consulta" || caminho==="/log/alertas") return acesso.verLog && acesso.fazerLog;
   if (caminho==="/dados") return acesso.verConsulta;
   if (caminho==="/sql") return acesso.fazerSql;
   if (caminho==="/inicio") return acesso.verPendencias;
+  if (caminho==="/inicio/acompanhamentos/avisos") return acesso.verChat || acesso.verPendencias;
   if (caminho==="/memoria") return metodo==="GET" ? acesso.verMemoria : acao==="uso" ? acesso.verChat : acesso.fazerMemoria;
   return true;
+}
+
+export function rotaForaDoChatDaQualidade(caminho) {
+  return /^\/(?:inicio|inteligencia|pessoal|modelos-impressao)(?:\/|$)/.test(caminho);
 }
 
 export function podeEditarModelosPdf(acesso, recorte) {
@@ -57,7 +70,8 @@ export function podeVerCerebroIa(acesso, recorte) {
   return !acesso.removida && acesso.nivelIa !== "bloqueado" && acesso.verInteligencia === true && acessoAoTi(acesso, recorte);
 }
 
-export function capacidadesNoEscopo(acesso, soVinculados) {
+export function capacidadesNoEscopo(acessoOriginal, soVinculados, setor) {
+  const acesso = acessoNoSetor(acessoOriginal, setor);
   const log=Boolean(acesso.verLog&&acesso.fazerLog&&!soVinculados);
   return {...acesso,verLog:log,fazerLog:log,
     verConsulta:Boolean(acesso.verConsulta&&!soVinculados),

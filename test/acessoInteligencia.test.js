@@ -13,6 +13,7 @@ test("cada setor recebe as consultas pertinentes e custos ficam no Financeiro e 
   assert.ok(operacional.includes("mapa_ais")&&operacional.includes("peso_aereo"));
   assert.ok(!operacional.includes("custos")&&!operacional.includes("oferta_embarque"));
   assert.ok(acoesDaInteligencia(usuario,"comercial").includes("oferta_embarque"));
+  assert.ok(acoesDaInteligencia(usuario,"comercial").includes("armadores_rota"));
   assert.ok(!acoesDaInteligencia(usuario,"comercial").includes("custos"));
   assert.deepEqual(acoesDaInteligencia(usuario,"financeiro"),["custos","fontes"]);
   assert.ok(acoesDaInteligencia(usuario,"gerencia").includes("custos"));
@@ -58,11 +59,11 @@ test("salva as ferramentas por conta e permite voltar a seguir o setor", () => {
       registrarConta(email, 'Pricing');
       registrarConta(outra, 'Segunda');
       const padrao = acoesDaInteligencia(permissaoDe(email), 'pricing');
-      assert.deepEqual(padrao, ['fontes', 'oferta_embarque', 'transportadoras']);
+      assert.deepEqual(padrao, ['fontes', 'oferta_embarque', 'transportadoras', 'armadores_rota']);
       salvarConta(email, { ajustesInteligencia: { fontes: false, custos: true } });
       salvarConta(email, { verMemoria: true });
       assert.deepEqual(listarContas().find(conta => conta.email === email).ajustesInteligencia, { fontes: false, custos: true });
-      assert.deepEqual(acoesDaInteligencia(permissaoDe(email), 'pricing'), ['oferta_embarque', 'transportadoras', 'custos']);
+      assert.deepEqual(acoesDaInteligencia(permissaoDe(email), 'pricing'), ['oferta_embarque', 'transportadoras', 'armadores_rota', 'custos']);
       assert.deepEqual(acoesDaInteligencia(permissaoDe(outra), 'pricing'), padrao);
       salvarConta(email, { ajustesInteligencia: {} });
       assert.deepEqual(acoesDaInteligencia(permissaoDe(email), 'pricing'), padrao);

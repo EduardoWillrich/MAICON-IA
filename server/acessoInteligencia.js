@@ -1,15 +1,17 @@
 const mapa = ["mapa", "mapa_ais"];
+const comerciais = ["fontes", "oferta_embarque", "transportadoras", "armadores_rota"];
 const operacional = [
   "fontes", ...mapa, "devolucoes", "simulador", "documentos", "vgm_lacre", "peso_aereo",
-  "itens_carga", "gargalos", "transportadoras", "plantao", "janelas", "relatorio",
+  "itens_carga", "gargalos", "transportadoras", "armadores_rota", "plantao", "janelas", "relatorio",
 ];
 const porSetor = {
   geral: [...mapa, "documentos"],
+  qualidade: [],
   operacional,
   documental: ["fontes", "documentos", "vgm_lacre", "itens_carga", "plantao", "janelas"],
-  inside: ["fontes", "oferta_embarque", "transportadoras"],
-  comercial: ["fontes", "oferta_embarque", "transportadoras"],
-  pricing: ["fontes", "oferta_embarque", "transportadoras"],
+  inside: comerciais,
+  comercial: comerciais,
+  pricing: comerciais,
   financeiro: ["custos", "fontes"],
   gerencia: [...operacional, "custos", "oferta_embarque"],
   ti: ["gargalos"],
@@ -28,7 +30,7 @@ export function ajustesDaInteligencia(valor) {
 }
 
 export function acoesDaInteligencia(acesso, setor) {
-  if (acesso?.removida || !acesso?.verInteligencia) return [];
+  if (acesso?.removida || !acesso?.verInteligencia || (setor === "qualidade" && acesso.papel !== "admin")) return [];
   const padrao = acoesPadraoDaInteligencia(acesso, setor);
   const ajustes = acesso.adminFixo ? {} : ajustesDaInteligencia(acesso.ajustesInteligencia);
   const acoes = new Set(padrao);

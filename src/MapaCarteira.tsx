@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { consultaInteligencia } from "./consultaInteligencia";
+import type { PedidoCotacaoMaritima } from "./modeloCotacaoMaritima";
 import { MapaEmbarque, dataBrasil, estadosCarteira, nomeModal, referenciasCarteira, type MapaEmbarqueDados, type MarcadorCarteira } from "./MapaEmbarque";
 
 type Carteira = {linhas:MarcadorCarteira[]};
@@ -24,13 +25,13 @@ export function useConsultaMapa<T>(pedido:object, versao=0) {
   return consulta?.corpo===corpo&&consulta.versao===versao?consulta:{dados:undefined,erro:undefined};
 }
 
-export function MapaConsultaProcesso({numero,versao=0}:{numero:string;versao?:number}) {
+export function MapaConsultaProcesso({numero,versao=0,aoCotar}:{numero:string;versao?:number;aoCotar?:(pedido:PedidoCotacaoMaritima)=>void}) {
   const {dados,erro}=useConsultaMapa<MapaEmbarqueDados>({acao:"mapa",numero},versao);
-  return dados?<MapaEmbarque key={`${numero}:${versao}`} dados={dados}/>
+  return dados?<MapaEmbarque key={`${numero}:${versao}`} dados={dados} aoCotar={aoCotar}/>
     :erro?<p role="alert">{erro}</p>:<p role="status">Buscando as viagens do processo…</p>;
 }
 
-export function MapaCarteira({aoVoltar}:{aoVoltar:()=>void}) {
+export function MapaCarteira({aoVoltar,aoCotar}:{aoVoltar:()=>void;aoCotar?:(pedido:PedidoCotacaoMaritima)=>void}) {
   const [filtros,setFiltros]=useState(filtrosIniciais);
   const [consulta,setConsulta]=useState(filtrosIniciais);
   const [versao,setVersao]=useState(0);
@@ -67,7 +68,7 @@ export function MapaCarteira({aoVoltar}:{aoVoltar:()=>void}) {
       <h3>{selecionado||"Carteira de embarques"}</h3>
       <button type="button" onClick={selecionado?()=>setSelecionado(""):aoVoltar}>{selecionado?"← Voltar à carteira":"← Voltar ao mapa do processo"}</button>
     </header>
-    {selecionado?<MapaConsultaProcesso numero={selecionado}/>:<>
+    {selecionado?<MapaConsultaProcesso numero={selecionado} aoCotar={aoCotar}/>:<>
       <form className="ma-carteira-filtros" onSubmit={aplicar}>
         <label>Número do processo<input type="search" maxLength={40} placeholder="Ex.: IM5678-26" value={filtros.processo}
           onChange={e=>setFiltros({...filtros,processo:e.target.value})}/></label>

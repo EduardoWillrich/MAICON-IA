@@ -2,15 +2,16 @@ import { mountCentralSettingsApi, startAppSettingsBridge } from './centralSettin
 import { appSessions, startAppSessionBridge } from './centralSessions.js';
 import { pedidoConferenciaFaturamento, textoConferencia } from "./porte/conferenciaFaturamento.js";
 import { pedidoOperacional, textoOperacional } from "../shared/pedidosOperacionais.js";
-import { agenteDaConversa, agenteDoPedido } from "../shared/agentesIa.js";
-import { catalogoDosAgentes, etapasRecentesDosAgentes, registrarEtapaAgente } from "./agentesIa.js";
+import { agenteDaConversa, agenteDoPedido, pedidoPendenciasFinanceiras } from "../shared/agentesIa.js";
+import { linkDosRascunhos } from "../shared/gmailLinks.js";
+import { catalogoDosAgentes, contagemDosAgentes, etapasRecentesDosAgentes, registrarEtapaAgente } from "./agentesIa.js";
+import { iniciarMonitorCatalogo, resumoCatalogo } from "./monitorCatalogo.js";
 import { consultarProcedimentos } from "./procedimentos.js";
 import { emailsAdmin } from "./env.js";
-import { MODELO_OPENROUTER } from "./openrouter.js";
 import { MODELO_OPENAI } from "./openai.js";
 import { filaDeChaves } from "./filaIa.js";
 import { listarSqlite, lerLinhaSqlite, lerTabelaSqlite } from "./sqliteVisao.js";
-import { adotarTokenGoogle, apagarSessao, completarFotos, contaDoToken, puxarFotoDaConta } from "./identidade.js";
+import { adotarTokenGoogle, apagarSessao, completarFotos, contaDoToken, puxarFotoDaConta, tokenGoogleDaSessao } from "./identidade.js";
 import express from "express";
 import { createHash, randomUUID } from "node:crypto";
 import {destinoSqlHeadcargo,destinoSqlPrincipal,ambienteHeadcargo} from './ambienteHeadcargo.js';
@@ -33,7 +34,9 @@ import { nomeProprio } from "./itensCarga.js";
 import { montarSelect, montarXpaths, tabelasDaLinha } from "./query.js";
 import { enriquecerNomes, nomearSql } from "./nomes.js";
 import { compararComCadastro } from "./atual.js";
-import { conversar, respostaSemModelo, sugerirLayoutIa } from "./ia.js";
+import { conversar, conversarPessoal, respostaSemModelo, sugerirLayoutIa } from "./ia.js";
+import { atualizarRotinasPessoais, avisosPessoais, criarAcompanhamento, executarAcaoPessoal, lembretesPessoaisVencidos, meuDiaPessoal, tarefasNoMind } from "./pessoal.js";
+import { criarRascunhoPessoal, lerEmailParaRascunho, mensagemPessoalGmail, prepararAcompanhamentoGmail, referenciaGmail } from "./pessoalGmail.js";
 import { consultouNoTurno } from "./turnoConversa.js";
 import { consultaDeAtividade, pedidoOrientacaoAtividades } from "./intencaoAtividade.js";
 import { orientarAtividadesDaCarteira } from "./requisitosAtividade.js";
@@ -44,17 +47,21 @@ import { instalarRotasBot } from "./rotasBot.js";
 import { verificarPreenchimento } from "./inteligenciaOperacional.js";
 import { executarNoDesktop } from "./filaDesktop.js";
 import { textoCalculos } from "./calculos.js";
-import { baixarAnexoGmail, resumirGmail } from "./gmail.js";
+import { baixarAnexoGmail, novosDaCaixa, resumirGmail } from "./gmail.js";
+import { confirmarArquivoGmail, prepararArquivoGmail } from "./gmailArquivo.js";
+import { confirmarRegraGmail, prepararRegraGmail } from "./gmailRegras.js";
+import { acessoGmailDuravel, apagarVinculoGmail, conectarGmailDuravel, entrarComGmailDuravel, gmailDuravelConfigurado } from "./gmailAutorizacao.js";
 import { enviarFollowupGmail, enviarHtmlGmail } from "./emailFollowup.js";
 import { pedidoPassagemDaConversa, pesquisarPassagens, respostaPassagemIncompleta } from "./passagens.js";
 import { pedeHistorico, pedidoFichaCliente, pedidoRelacionamento, responderPorRegra } from "./regras.js";
 import { executarFuncao, executarComandoBot, emailsDoProcesso, chaveConsulta, consultaEmCache, consultaFresca, guardarConsulta, perguntaMeuDia } from "./funcoes.js";
 import { pedidoProjetoDaConversa } from "./projetoPedido.js";
 import { favoritosDaCarteira, mudancasDosAcompanhados, painelDoUsuario, resumoInicial } from "./inicio.js";
-import { apagarConta, fotoDaConta, fotoPadrao, listarContas, permissaoDe, registrarConta, salvarConta } from "./acesso.js";
+import { consultarAvisosAcompanhamentos } from "./avisosAcompanhamentos.js";
+import { apagarConta, fotoDaConta, fotoPadrao, listarContas, permissaoDe, registrarConta, registrarPrimeiroTour, salvarConta } from "./acesso.js";
 import { atividadeComAcao, BOT_ATIVIDADES, limitarProcessos, PROCESSOS_CHAT, SETORES_PROCESSOS } from "./acessoProcessos.js";
 import { acoesDaInteligencia, acoesPadraoDaInteligencia } from "./acessoInteligencia.js";
-import { acessoEfetivoIa,capacidadesNoEscopo,permissaoDaFerramenta,permissaoDaRotaIa,podeEditarModelosPdf,podeVerCerebroIa } from "./niveisIa.js";
+import { acessoEfetivoIa,capacidadesNoEscopo,permissaoDaFerramenta,permissaoDaRotaIa,podeEditarModelosPdf,podeVerCerebroIa,rotaForaDoChatDaQualidade } from "./niveisIa.js";
 import { perfilDaConta } from "./setor.js";
 import { filtrarLinhas, motivoBloqueio, recorteDaVisao } from "./recorte.js";
 import { editar, esquecer, lembrar, lerMemoria, registrarUso } from "./memoria.js";
@@ -69,12 +76,13 @@ import {
   listarGlossario,
   listarPreferencias,
   ordenarTabelas,
-  pareceCorrecao,
+  pedidoCorrigidoDaConversa,
   placarAvaliacoes,
   salvarFavorito,
   camposLogDosFavoritos,
   salvarCamposLog,
   apagarFavorito,
+  listarFavoritos,
   registrarAvaliacao,
   revisarAvaliacoes,
   observarConversa,
@@ -96,6 +104,9 @@ import {
   lerConversaAlheia,
   listarChaves,
   listarConversas,
+  caminhosRecentes,
+  consultasRecentes,
+  contarConversas,
   registrarConsultaFeita,
   registrarConsumo,
   resumoConsumo,
@@ -127,7 +138,7 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", permitida);
     res.setHeader("Vary", "Origin");
   }
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Google-Token, X-Maicon-Conta");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Google-Token, X-Maicon-Conta, X-Requested-With");
   res.setHeader("Access-Control-Expose-Headers", "X-Sessao");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
   if (req.method === "OPTIONS") {
@@ -143,14 +154,9 @@ app.get("/api/ia/saude", (_req, res) => {
   res.json({
     ok: true,
     commit: process.env.MAICON_GIT_SHA || "",
-    recursos: { tarefasBot: true, requisitosAtividade: true },
-    provedores: {
-      google: false,
-      deepseek: Boolean(provedor),
-      openrouter: provedor === "openrouter",
-      openai: provedor === "openai",
-    },
-    modelo: provedor === "openai" ? MODELO_OPENAI : provedor ? MODELO_OPENROUTER : null,
+    recursos: { tarefasBot: true, requisitosAtividade: true, consultasMind: true },
+    provedores: { openai: provedor === "openai" },
+    modelo: provedor === "openai" ? MODELO_OPENAI : null,
   });
 });
 
@@ -182,7 +188,7 @@ app.post('/api/central/settings/preview', async (req, res) => {
   const email = emailDaConta(req.body?.email);
   const conta = listarContas().find((item) => item.email === email);
   if (!conta) return res.status(404).json({ error: 'Conta não encontrada' });
-  const campos = ['papel','nivelIa','setorManual','modalidadeManual','escopoProcessos','verChat','verInteligencia','verPendencias','verLog','verMemoria','verConsulta','fazerLog','fazerMemoria','fazerSql','fazerRelatorio','fazerExcel','ajustesInteligencia'];
+  const campos = ['papel','nivelIa','setorManual','modalidadeManual','escopoProcessos','verChat','verPessoal','verInteligencia','verPendencias','verLog','verMemoria','verConsulta','fazerLog','fazerMemoria','fazerSql','fazerRelatorio','fazerExcel','ajustesInteligencia'];
   const ajustes = Object.fromEntries(campos.filter((campo) => Object.hasOwn(req.body?.values ?? {}, campo)).map((campo) => [campo, req.body.values[campo]]));
   const acesso = acessoEfetivoIa(conta.adminFixo ? conta : { ...conta, ...ajustes });
   let perfil = { encontrado: false, setor: 'geral', equipes: [], equipesDisponiveis: false };
@@ -190,16 +196,34 @@ app.post('/api/central/settings/preview', async (req, res) => {
   const setor = acesso.papel === 'admin' ? perfil.setor : setorEfetivo(acesso, perfil.setor, '');
   const setorDaRegra = SETORES_PROCESSOS.includes(acesso.setorManual) || perfil.encontrado ? setor : '';
   const soVinculados = limitarProcessos(acesso, setorDaRegra);
-  const permitidas = capacidadesNoEscopo(acesso, soVinculados);
+  const permitidas = capacidadesNoEscopo(acesso, soVinculados, setor);
   res.set('Cache-Control', 'no-store').json({
     cargo: perfil.cargo ?? '', equipes: perfil.equipes ?? [], equipesDisponiveis: perfil.equipesDisponiveis === true,
     encontrado: perfil.encontrado, conflitoEquipes: Boolean(perfil.conflitoEquipes),
     fonteSetor: SETORES_PROCESSOS.includes(acesso.setorManual) ? 'manual' : perfil.fonteSetor ?? 'padrao',
     setor, modalidade: modalidadeEfetiva(acesso, perfil, setor), soVinculados,
     acoesInteligenciaPadrao: acoesPadraoDaInteligencia(acesso, setor),
-    capacidades: Object.fromEntries(['verChat','verInteligencia','verPendencias','verLog','verMemoria','verConsulta','fazerLog','fazerMemoria','fazerSql','fazerRelatorio','fazerExcel'].map((campo) => [campo, Boolean(permitidas[campo])])),
+    capacidades: Object.fromEntries(['verChat','verPessoal','verInteligencia','verPendencias','verLog','verMemoria','verConsulta','fazerLog','fazerMemoria','fazerSql','fazerRelatorio','fazerExcel'].map((campo) => [campo, Boolean(permitidas[campo])])),
   });
 });
+app.get("/api/login/google", (_req, res) => res.set("Cache-Control", "no-store").json({ oauthDuravel: gmailDuravelConfigurado() }));
+
+function origemDaAutorizacaoGmail(req) {
+  const origem = String(req.get("Origin") || "");
+  return origemPermitida(origem) && new URL(origem).origin === origem && req.get("X-Requested-With") === "XmlHttpRequest" ? origem : "";
+}
+
+app.post("/api/login/google", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const origem = origemDaAutorizacaoGmail(req);
+  if (!origem) return res.status(403).json({ erro: "Entre com Google pela janela do Maicon." });
+  try {
+    res.json(await entrarComGmailDuravel(req.body?.codigo, origem));
+  } catch (erro) {
+    res.status(erro.status || 400).json({ erro: mensagemErro(erro) });
+  }
+});
+
 app.use("/api", async (req, res, next) => {
   const header = String(req.headers.authorization ?? "");
   const token = /^Bearer\s+\S+/i.test(header) ? header.replace(/^Bearer\s+/i, "").trim() : "";
@@ -215,11 +239,18 @@ app.use("/api", async (req, res, next) => {
   }
 });
 
-app.use("/api", (req,res,next)=>{
+app.use("/api", async (req,res,next)=>{
   const caminho=req.path.toLowerCase().replace(/\/+$/,"");
   const acesso=permissaoDe(req.conta.email);
   if (!permissaoDaRotaIa(acesso,caminho,req.method,req.body?.acao)) {
     return res.status(403).json({erro:"Seu nível de acesso não permite este recurso da IA.",removida:acesso.removida});
+  }
+  const chatPessoal = caminho === "/chat" && Array.isArray(req.body?.mensagens) && agenteDaConversa(req.body.mensagens) === "pessoal";
+  if (acesso.papel !== "admin" && (rotaForaDoChatDaQualidade(caminho) || chatPessoal)) {
+    const manual = SETORES_PROCESSOS.includes(acesso.setorManual);
+    const setor = manual ? acesso.setorManual
+      : (await conectar().then(pool => perfilDaConta(pool, req.conta.email, req.conta.nome)).catch(() => null))?.setor;
+    if (setor === "qualidade") return res.status(403).json({ erro: "A área de Qualidade está disponível pelo chat." });
   }
   next();
 });
@@ -407,10 +438,13 @@ async function consultarInteligenciaComAcesso(pool,contexto,pedido,req) {
     const vinculo = await usuarioPonteDaConta(pool,req.conta);
     contexto = {...contexto,pessoa:vinculo.idPessoa};
   }
-  if (pedido.acao==="fontes" && pedido.gmailToken) {
-    pedido={...pedido,gmailToken:await tokenParaGmail(req,pedido.gmailToken)};
+  if (pedido.acao==="fontes" && (pedido.incluirGmail || pedido.gmailToken)) {
+    const gmailToken = await acessoGmailDuravel(emailDaSessao(req)).catch(() => "") || await tokenParaGmail(req,pedido.gmailToken);
+    pedido={...pedido,gmailToken};
   }
-  return consultarInteligencia(pool,pedido,contexto);
+  const resultado = await consultarInteligencia(pool, pedido, contexto);
+  registrarConsultaDoPedido(req, `Inteligência · ${pedido.acao}`, null);
+  return resultado;
 }
 
 async function sugerirLayoutImpressao(pedido, dados, conta, sinal, testarSelect) {
@@ -520,8 +554,14 @@ app.post("/api/inteligencia", async (req,res) => {
     res.setHeader("Cache-Control","no-store");
     res.json(await consultarInteligenciaComAcesso(pool,contexto,req.body || {},req));
   } catch (erro) {
+    const armadores = req.body?.acao === "armadores_rota";
+    const conexao = armadores && (falhaDeConexao(erro) || ["ENOTFOUND", "ECONNREFUSED", "EAI_AGAIN", "ELOGIN"].includes(erro?.code));
+    if (armadores && !(erro instanceof FalhaPonte)) console.warn("[HeadCargo] Falha ao consultar armadores por rota.", erro?.code, erro?.number);
     res.status(erro instanceof FalhaPonte ? erro.status : 503).json({
-      erro:erro instanceof FalhaPonte ? erro.message : "Não foi possível consultar os dados desta ferramenta.",
+      erro:erro instanceof FalhaPonte ? erro.message : conexao
+        ? "Não foi possível conectar ao HeadCargo para consultar os armadores. Tente novamente em instantes."
+        : armadores ? "A consulta de armadores falhou no HeadCargo. Tente novamente em instantes."
+        : "Não foi possível consultar os dados desta ferramenta.",
     });
   }
 });
@@ -585,6 +625,21 @@ async function tokenParaGmail(req, token = req.body?.token) {
   return String(req.conta?.token ?? "");
 }
 
+async function lerGmailDaConta(req, consultar, precisaAutorizar) {
+  const email = emailDaSessao(req);
+  const duravel = await acessoGmailDuravel(email);
+  if (!duravel) return consultar(await tokenParaGmail(req));
+  let resultado = await consultar(duravel);
+  if (!precisaAutorizar(resultado)) return resultado;
+  const renovado = await acessoGmailDuravel(email, duravel);
+  if (renovado && renovado !== duravel) {
+    resultado = await consultar(renovado);
+    if (!precisaAutorizar(resultado)) return resultado;
+  }
+  const token = await tokenParaGmail(req);
+  return token && token !== duravel && token !== renovado ? consultar(token) : resultado;
+}
+
 app.post("/api/inicio/resumo", async (req, res) => {
   res.setHeader("Cache-Control","no-store");
   const email = emailDaSessao(req);
@@ -622,6 +677,19 @@ app.get("/api/inicio/mudancas", async (req, res) => {
     res.json({ itens: [] });
   } finally {
     await pool?.close().catch(() => {});
+  }
+});
+
+app.get("/api/inicio/acompanhamentos/avisos", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const favoritos = listarFavoritos(emailDaSessao(req), true);
+    if (!favoritos.length) return res.json({ avisos: [] });
+    const pool = await conectar();
+    const contexto = await contextoDosProcessos(pool, req.conta);
+    res.json({ avisos: await consultarAvisosAcompanhamentos(pool, favoritos, contexto, req.query.desde) });
+  } catch (erro) {
+    res.status(erro instanceof FalhaPonte ? erro.status : 503).json({ erro: "Não consegui atualizar os avisos dos processos acompanhados." });
   }
 });
 
@@ -1168,6 +1236,73 @@ app.post("/api/procedimentos", async (req, res) => {
   }
 });
 
+app.get("/api/pessoal/lembretes", (req, res) => {
+  const email = emailDaSessao(req);
+  if (!email) return res.status(401).json({ erro: "Entre no Maicon para ver seus lembretes." });
+  res.set("Cache-Control", "no-store").json({ lembretes: lembretesPessoaisVencidos(email), avisos: avisosPessoais(email) });
+});
+
+app.post("/api/pessoal/emails", async (req, res) => {
+  const email = emailDaSessao(req);
+  if (!email) return res.status(401).json({ erro: "Entre no Maicon para ver seus e-mails." });
+  try {
+    const lido = await lerGmailDaConta(req, novosDaCaixa, resultado => resultado.expirado);
+    res.set("Cache-Control", "no-store").json({ autorizado: lido.autorizado === true, emails: lido.emails });
+  } catch {
+    res.status(502).json({ erro: "Não consegui consultar o Gmail agora." });
+  }
+});
+
+app.post("/api/pessoal", async (req, res) => {
+  const email = emailDaSessao(req);
+  if (!email) return res.status(401).json({ erro: "Entre no Maicon para usar o agente pessoal." });
+  try {
+    res.set("Cache-Control", "no-store");
+    const dados = req.body ?? {};
+    const { acao, emailId } = dados;
+    const usarGmail = async executar => {
+      const duravel = await acessoGmailDuravel(email);
+      if (!duravel) return executar(await tokenParaGmail(req));
+      try { return await executar(duravel); }
+      catch (erro) {
+        if (!["gmail_auth_required", "gmail_modify_required"].includes(erro.code)) throw erro;
+        const renovado = await acessoGmailDuravel(email, duravel);
+        const atual = await tokenParaGmail(req);
+        if (atual && atual !== duravel && erro.code === "gmail_modify_required") return executar(atual);
+        if (renovado || atual) return executar(renovado || atual);
+        throw erro;
+      }
+    };
+    if (acao === "meu_dia") {
+      const carregar = token => meuDiaPessoal(email, token, dados.incluirChamados !== false);
+      let dia;
+      try {
+        dia = await lerGmailDaConta(req, carregar, resultado => resultado.gmailLeituraPendente);
+      } catch {
+        // Uma falha temporária ao renovar o Gmail não deve bloquear as tarefas nem pedir consentimento.
+        dia = await carregar(await tokenParaGmail(req).catch(() => ""));
+        delete dia.gmailLeituraPendente;
+      }
+      return res.json(dia.gmailLeituraPendente ? { ...dia, oauthDuravel: gmailDuravelConfigurado() } : dia);
+    }
+    if (acao === "acompanhar") return res.json(criarAcompanhamento(email, await usarGmail(token => prepararAcompanhamentoGmail(token, emailId)), dados));
+    if (acao === "origem_gmail") {
+      const origem = referenciaGmail(await usarGmail(token => mensagemPessoalGmail(token, emailId)));
+      return res.json({ messageId: origem.messageId, assunto: origem.assunto });
+    }
+    if (acao === "contexto_rascunho") return res.json(await usarGmail(token => lerEmailParaRascunho(token, emailId)));
+    if (acao === "rascunho") {
+      const resultado = await usarGmail(token => criarRascunhoPessoal(token, emailId, dados.texto));
+      resultado.rascunho.link = linkDosRascunhos(email);
+      return res.json(resultado);
+    }
+    const origem = acao === "criar" && emailId ? referenciaGmail(await usarGmail(token => mensagemPessoalGmail(token, emailId))) : null;
+    res.json(executarAcaoPessoal(email, acao, dados, origem));
+  } catch (erro) {
+    res.status(erro.status || 400).json({ erro: mensagemErro(erro), code: erro.code, oauthDuravel: gmailDuravelConfigurado() });
+  }
+});
+
 app.post("/api/chat", async (req, res) => {
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -1201,6 +1336,21 @@ app.post("/api/chat", async (req, res) => {
     const areaAtividades=req.body?.visao==="atividades";
     const jaConsultou = consultouNoTurno(mensagens);
     const agente = req.body?.apresentacao ? null : agenteDaConversa(mensagens);
+    if (agente === "pessoal") {
+      if (!emailChat) throw new Error("Entre no Maicon para usar o agente pessoal.");
+      if (!acessoChat.verPessoal) throw new Error("Seu acesso não permite usar o Maicon Pessoal.");
+      const corrigido = pedidoCorrigidoDaConversa(mensagens);
+      if (corrigido) registrarCorrecao(emailChat, corrigido, mensagens.findLast(item => item?.role === "user")?.content, "pessoal");
+      const mensagem = await conversarPessoal(mensagens, texto => enviar({ tipo: "texto", texto }), {
+        email: emailChat, acesso: acessoChat, sinal: controle.signal,
+      });
+      if (mensagem.uso?.total > 0) registrarConsumo(emailChat, { ...mensagem.uso, modelo: mensagem.modelo || mensagem.uso.modelo }, req.body?.conversaId);
+      const { uso, ...visivel } = mensagem;
+      encerrado = true;
+      enviar({ tipo: "fim", mensagem: acessoChat.papel === "admin" ? mensagem : visivel });
+      res.end();
+      return;
+    }
     const pedido = [...mensagens].reverse().find((m) => m.role === "user")?.content;
     const pedidoDireto = !jaConsultou && !req.body?.relatorio && !req.body?.apresentacao && pedidoOperacional(mensagens);
     if (pedidoDireto) {
@@ -1218,6 +1368,13 @@ app.post("/api/chat", async (req, res) => {
           if (!/^[IE]M/.test(numero)) throw new FalhaPonte("O alerta de previsão de chegada está disponível para processos marítimos.");
           salvarCamposLog(emailChat,numero,["Data_Previsao_Chegada_Navio"],true);
           texto = `Vou acompanhar a previsão de chegada do navio de [${numero}](/inteligencia?ferramenta=mapa&processo=${encodeURIComponent(numero)}). As mudanças aparecerão nos avisos do Log.`;
+        } else if (pedidoDireto.acao === "atividadesSituacao") {
+          if (!permissaoDaFerramenta(acessoChat, "andamento_atividade")) throw new FalhaPonte("Sua conta não tem permissão para esta consulta.", 403);
+          const processo = await processoAutorizado(pool, pedidoDireto.numero, contexto);
+          const resultado = await executarFuncao(pool, "andamento_atividade", { ...pedidoDireto, numero: processo.Numero_Processo }, {
+            email: emailChat, papel: acessoChat.papel, acesso: acessoChat, recorte: contexto.recorte,
+          });
+          texto = resultado.texto;
         } else {
           texto = textoOperacional(await consultarInteligenciaComAcesso(pool,contexto,pedidoDireto,req));
           if (agente) registrarEtapaAgente(agente, "Inteligência", "Consulta concluída");
@@ -1275,10 +1432,26 @@ app.post("/api/chat", async (req, res) => {
     }
     const recorteChat=acessoChat.papel==="admin" ? null : await recorteDoPedido(await conectar(),emailChat,nomeDaSessao(req));
     const soVinculados=Boolean(recorteChat?.soVinculados);
+    const visaoDaRota = recorteChat?.visao ?? setorEfetivo(acessoChat, "geral", req.body?.visao);
+    const financeiro = !jaConsultou && !req.body?.relatorio && !req.body?.apresentacao
+      ? pedidoPendenciasFinanceiras(pedido, visaoDaRota) : null;
+    if (financeiro) {
+      const recorte = recorteChat ?? recorteDaVisao(visaoDaRota);
+      if (recorte.soVinculados) throw new FalhaPonte(consultaLegadaSemVinculo, 403);
+      const resultado = await executarFuncaoComAcesso(await conectar(), req, "painel_financeiro",
+        { foco: "pendencias_cliente", cliente: financeiro.cliente }, { recorte, email: emailChat, acesso: acessoChat });
+      registrarConsultaDoPedido(req, "painel_financeiro", resultado.sql || null);
+      registrarEtapaAgente("financeiro", "HeadCargo", "Pendências financeiras do cliente");
+      encerrado = true;
+      enviar({ tipo: "fim", mensagem: { role: "assistant", content: resultado.texto, agente: "financeiro" } });
+      res.end();
+      return;
+    }
     const areaPricing=recorteChat?.visao==="pricing"||acessoChat.papel==="admin"&&req.body?.visao==="pricing";
     if (!areaPricing && !soVinculados && !jaConsultou && pedido && !req.body?.relatorio) {
       const direta = await responderPorRegra(conectar, pedido, acessoChat.papel === "admin");
       if (direta) {
+        registrarConsultaDoPedido(req, "consulta_de_processo", null);
         encerrado = true;
         await escreverAosPoucos(enviar, direta);
         enviar({ tipo: "fim", mensagem: { role: "assistant", content: direta } });
@@ -1298,6 +1471,7 @@ app.post("/api/chat", async (req, res) => {
           });
           const texto = typeof resultado?.texto === "string" ? resultado.texto : "";
           if (texto) {
+            registrarConsultaDoPedido(req, continua.nome, resultado.sql || null);
             encerrado = true;
             await escreverAosPoucos(enviar, texto);
             enviar({ tipo: "fim", mensagem: { role: "assistant", content: texto } });
@@ -1366,14 +1540,10 @@ app.post("/api/chat", async (req, res) => {
     }
     const pedida = String(req.body?.visao ?? "");
     const visao = recorteChat?.visao ?? setorEfetivo(acessoChat, perfil.setor, pedida);
-    try {
-      observarConversa(emailChat, visao, mensagens);
-    } catch (erro) {
-      console.warn(`[IA] Observação da conversa não foi gravada: ${erro?.message || erro}`);
-    }
     const ultimaPergunta = [...mensagens].reverse().find((m) => m.role === "user")?.content ?? "";
     const anterior = mensagens.filter((m) => m.role === "user").slice(-2, -1)[0]?.content;
-    if (pareceCorrecao(ultimaPergunta) && anterior) registrarCorrecao(emailChat, anterior, ultimaPergunta);
+    const corrigido = pedidoCorrigidoDaConversa(mensagens);
+    if (corrigido && acessoChat.verMemoria && !soVinculados) registrarCorrecao(emailChat, corrigido, ultimaPergunta, visao);
     const pedeMonitoramento = /monitorament/i.test(ultimaPergunta) && /tarefa|atividade/i.test(ultimaPergunta);
     if (!jaConsultou && pedeMonitoramento && visao === "ti" && !req.body?.relatorio) {
       const poolMonitor = await conectar();
@@ -1434,7 +1604,8 @@ app.post("/api/chat", async (req, res) => {
       res.end();
       return;
     }
-    const relacaoClientes = !jaConsultou && !req.body?.relatorio && !req.body?.apresentacao ? pedidoRelacionamento(ultimaPergunta) : null;
+    const fichaCliente = !jaConsultou && !req.body?.relatorio && !req.body?.apresentacao ? pedidoFichaCliente(mensagens) : null;
+    const relacaoClientes = !fichaCliente && !jaConsultou && !req.body?.relatorio && !req.body?.apresentacao ? pedidoRelacionamento(ultimaPergunta) : null;
     if (!areaPricing && !soVinculados && relacaoClientes) {
       const poolRelacao = await conectar();
       try {
@@ -1456,7 +1627,6 @@ app.post("/api/chat", async (req, res) => {
         await poolRelacao.close().catch(() => {});
       }
     }
-    const fichaCliente = !jaConsultou && !req.body?.relatorio && !req.body?.apresentacao ? pedidoFichaCliente(mensagens) : null;
     if (!areaPricing && fichaCliente?.perguntar) {
       const texto = "Qual cliente você quer na ficha?";
       encerrado = true;
@@ -1637,6 +1807,12 @@ app.post("/api/ia/funcoes", async (req, res) => {
     const atrasosDaCarteira = perguntaAtrasosDaCarteira(pergunta, req.body?.perguntaAnterior);
     const funcao = atrasosDaCarteira ? "pendencias" : perguntaPessoal ? "processos_abertos" : String(req.body?.funcao ?? "");
     const args = atrasosDaCarteira ? { escopo: "atrasadas", carteira: true } : perguntaPessoal ? {} : req.body?.args ?? {};
+    if (funcao === "montar_proposta" && pedidoFichaCliente([
+      { role: "user", content: req.body?.perguntaAnterior },
+      { role: "user", content: pergunta },
+    ])) {
+      return res.status(400).json({ erro: "O pedido é de ficha do cliente. Use a consulta de ficha." });
+    }
     const agente = agenteDoPedido(pergunta, req.body?.perguntaAnterior);
     if (agente && (BOT_ATIVIDADES.has(funcao) || atividadeComAcao(funcao, args) || funcao === "enviar_followup")) {
       return res.status(403).json({ erro: "Esta consulta do agente setorial está disponível somente para leitura." });
@@ -1680,7 +1856,7 @@ app.post("/api/ia/funcoes", async (req, res) => {
           carteiraPessoal,
           contas: funcao === "painel_ti" ? listarContas() : [],
           pergunta,
-          gmailToken: funcao === "montar_proposta" ? String(req.body?.token ?? "").trim() : "",
+          gmailToken: funcao === "montar_proposta" ? await acessoGmailDuravel(emailDaSessao(req)).catch(() => "") || await tokenParaGmail(req) : "",
         });
         const visaoReal = recorte.visao === "tudo" ? "tudo" : recorte.visao;
         if (!carteiraPessoal && !recorte.soVinculados && ATALHOS_PRONTOS.some(([nome, , visao]) => nome === funcao && visao === visaoReal)) {
@@ -2013,9 +2189,7 @@ app.post("/api/sql", async (req, res) => {
 
 app.get("/api/ia/consumo", (req, res) => {
   if (!soAdmin(emailDaSessao(req))) return res.status(403).json({ erro: "Só o administrador vê o consumo." });
-  const pedido = String(req.query.modelo || "");
-  const modelo = ["glm", "deepseek", "google", "openrouter", "openai"].includes(pedido) ? pedido : "google";
-  res.json(resumoConsumo(modelo));
+  res.json(resumoConsumo("openai"));
 });
 
 app.get("/api/ia/saldo", async (req, res) => {
@@ -2087,17 +2261,21 @@ async function recorteDoPedido(pool, email, nome, visaoPedida) {
 
 app.get("/api/conversas", (req, res) => {
   const email = emailDaSessao(req);
-  res.json({ conversas: listarConversas(email, req.query.q) });
+  res.json({ conversas: listarConversas(email, req.query.q, permissaoDe(email).verPessoal ? undefined : false) });
 });
 
 app.post("/api/conversas", (req, res) => {
   const email = emailDaSessao(req);
-  res.json(criarConversa(email, String(req.body?.titulo ?? "Nova conversa")));
+  const titulo = String(req.body?.titulo ?? "Nova conversa");
+  if (!permissaoDe(email).verPessoal && agenteDoPedido(titulo) === "pessoal") {
+    return res.status(403).json({ erro: "Seu acesso não permite usar o Maicon Pessoal." });
+  }
+  res.json(criarConversa(email, titulo));
 });
 
 app.get("/api/conversas/:id", (req, res) => {
   const email = emailDaSessao(req);
-  const conversa = lerConversa(req.params.id, email) || (soAdmin(email) ? lerConversaAlheia(req.params.id) : null);
+  const conversa = lerConversa(req.params.id, email, permissaoDe(email).verPessoal) || (soAdmin(email) ? lerConversaAlheia(req.params.id) : null);
   if (!conversa) return res.status(404).json({ erro: "Conversa não encontrada." });
   res.json(conversa);
 });
@@ -2105,11 +2283,17 @@ app.get("/api/conversas/:id", (req, res) => {
 app.put("/api/conversas/:id", (req, res) => {
   const email = emailDaSessao(req);
   const lista = Array.isArray(req.body?.mensagens) ? req.body.mensagens : [];
-  const salva = salvarConversa(req.params.id, email, req.body?.titulo, lista);
+  let salva;
+  try {
+    salva = salvarConversa(req.params.id, email, req.body?.titulo, lista, permissaoDe(email).verPessoal, req.body?.preservarAnterior === true);
+  } catch (erro) {
+    if (erro.status !== 403) throw erro;
+    return res.status(403).json({ erro: erro.message });
+  }
   if (!salva) return res.status(404).json({ erro: "Conversa não encontrada." });
   try {
     const perguntasDoChat = lista.filter((item) => !item?.procedimentos);
-    if (perguntasDoChat.length && req.body?.visao !== "qualidade") {
+    if (!salva.pessoal && perguntasDoChat.length && req.body?.visao !== "qualidade") {
       observarConversa(email, req.body?.visao, perguntasDoChat);
     }
   } catch {
@@ -2119,13 +2303,14 @@ app.put("/api/conversas/:id", (req, res) => {
 });
 
 app.delete("/api/conversas", (req, res) => {
-  apagarConversas(emailDaSessao(req));
+  const email = emailDaSessao(req);
+  apagarConversas(email, permissaoDe(email).verPessoal);
   res.json({ ok: true });
 });
 
 app.delete("/api/conversas/:id", (req, res) => {
   const email = emailDaSessao(req);
-  if (!apagarConversa(req.params.id, email)) return res.status(404).json({ erro: "Conversa não encontrada." });
+  if (!apagarConversa(req.params.id, email, permissaoDe(email).verPessoal)) return res.status(404).json({ erro: "Conversa não encontrada." });
   res.json({ ok: true });
 });
 
@@ -2161,16 +2346,37 @@ app.get("/api/acesso", async (req, res) => {
     foto = (await puxarFotoDaConta(email, tokenGoogle)) || foto;
   }
   const { idPessoa:_idPessoa,...perfilVisivel }=perfil;
-  res.set("Cache-Control","no-store").json({ ...perfilVisivel, ...capacidadesNoEscopo(acesso,soVinculados), email, setor, modalidade, papel: acesso.papel, foto,
+  res.set("Cache-Control","no-store").json({ ...perfilVisivel, ...capacidadesNoEscopo(acesso,soVinculados,setor), email, setor, modalidade, papel: acesso.papel, foto,
     verCerebroIa: podeVerCerebroIa(acesso, { visao: "ti", setorCadastro: setorCadastrado(acesso, perfil) }),
     editarModelosPdf: podeEditarModelosPdf(acesso, { visao: "ti", setorCadastro: setorCadastrado(acesso, perfil) }),
     acoesInteligencia:acoesDaInteligencia(acesso,setor) });
 });
 
+app.post("/api/tour/primeiro-acesso", (req, res) => {
+  const email = emailDaSessao(req);
+  if (!email) return res.status(401).json({ erro: "Entre no Maicon para iniciar o tour." });
+  res.set("Cache-Control", "no-store").json({ abrir: registrarPrimeiroTour(email) });
+});
+
+async function testarConexaoSql(abrir, prazo = 4000) {
+  const inicio = Date.now();
+  let relogio;
+  const limite = new Promise((_, falhar) => { relogio = setTimeout(() => falhar(new Error("tempo")), prazo); });
+  try {
+    const pool = await Promise.race([abrir(), limite]);
+    await Promise.race([pool.request().query("SELECT 1 AS ok"), limite]);
+    return { estado: "ok", detalhe: `Respondeu em ${Date.now() - inicio} ms.` };
+  } catch (erro) {
+    return { estado: "erro", detalhe: erro?.message === "tempo" ? "Não respondeu dentro de 4 segundos." : "Falhou no teste de conexão." };
+  } finally {
+    clearTimeout(relogio);
+  }
+}
+
 app.get("/api/ia/cerebro", async (req, res) => {
   res.set("Cache-Control", "no-store");
   const email = emailDaSessao(req);
-  if (!email) return res.status(401).json({ erro: "Entre no Maicon para abrir o Cérebro da IA." });
+  if (!email) return res.status(401).json({ erro: "Entre no Maicon para abrir o MAICON MIND UNIVERSE." });
   try {
     const acesso = permissaoDe(email);
     const perfil = acesso.papel === "admin" || SETORES_PROCESSOS.includes(acesso.setorManual)
@@ -2181,17 +2387,42 @@ app.get("/api/ia/cerebro", async (req, res) => {
     }
     const provedor = filaDeChaves([])[0]?.provedor;
     const sql = destinoSqlPrincipal();
+    const headcargoConfigurado = !!(sql.servidor && sql.banco && sql.usuario && sql.senha);
+    const botEmHomologacao = poolHeadcargo !== poolPrincipal;
+    const [principal, bot] = await Promise.all([
+      headcargoConfigurado ? testarConexaoSql(conectar) : null,
+      botEmHomologacao ? testarConexaoSql(conectarHeadcargo) : null,
+    ]);
+    const nomeProvedor = provedor === "openai" ? "OpenAI" : null;
     res.json({
       atualizado: new Date().toISOString(),
-      modelo: provedor === "openai" ? MODELO_OPENAI : provedor === "openrouter" ? MODELO_OPENROUTER : null,
-      provedor: provedor === "openai" ? "OpenAI" : provedor === "openrouter" ? "OpenRouter" : null,
-      headcargoConfigurado: !!(sql.servidor && sql.banco && sql.usuario && sql.senha),
-      botEmHomologacao: poolHeadcargo !== poolPrincipal,
+      modelo: provedor === "openai" ? MODELO_OPENAI : null,
+      provedor: nomeProvedor,
+      headcargoConfigurado,
+      botEmHomologacao,
+      saude: {
+        headcargo: principal ?? { estado: "erro", detalhe: "Configuração do SQL Server incompleta." },
+        bot: bot ? (bot.estado === "ok" ? { estado: "aviso", detalhe: `Executando na homologação · ${bot.detalhe.toLowerCase()}` } : bot)
+          : principal ?? { estado: "erro", detalhe: "Depende da conexão com o HeadCargo." },
+        gmail: req.conta?.token ? { estado: "ok", detalhe: "Autorização do Google ativa nesta sessão." } : { estado: "inativo", detalhe: "Esta conta ainda não autorizou o Gmail." },
+        modelo: nomeProvedor ? { estado: "ok", detalhe: `Chave ativa da ${nomeProvedor}.` } : { estado: "erro", detalhe: "Nenhuma chave de IA ativa no servidor." },
+      },
       memoria: lerMemoria().preferencias,
       agentes: catalogoDosAgentes(),
+      catalogoHeadcargo: resumoCatalogo(),
       etapasAgentes: etapasRecentesDosAgentes(),
-      conversas: listarConversas(email).slice(0, 60).map(({ titulo, atualizado }) => ({ titulo, atualizado })),
-      ...inventarioAprendizado(email),
+      contagemAgentes: contagemDosAgentes(),
+      totalConversas: contarConversas(email, false),
+      conversas: listarConversas(email, "", false),
+      caminhos: caminhosRecentes(email, 8, false),
+      ...(acesso.verPessoal ? {
+        totalConversasPessoais: contarConversas(email, true),
+        conversasPessoais: listarConversas(email, "", true),
+        caminhosPessoais: caminhosRecentes(email, 8, true),
+        tarefasPessoais: tarefasNoMind(email),
+      } : {}),
+      consultas: consultasRecentes(email, acesso.verPessoal),
+      ...inventarioAprendizado(email, 90),
     });
   } catch {
     res.status(503).json({ erro: "Não foi possível carregar as conexões e os aprendizados." });
@@ -2218,7 +2449,7 @@ app.post("/api/contas/previa-acesso",async (req,res)=>{
   const email=emailDaConta(req.body?.email);
   const conta=listarContas().find(item=>item.email===email);
   if (!conta) return res.status(404).json({erro:"Conta não encontrada."});
-  const campos=["papel","nivelIa","setorManual","modalidadeManual","escopoProcessos","verChat","verInteligencia",
+  const campos=["papel","nivelIa","setorManual","modalidadeManual","escopoProcessos","verChat","verPessoal","verInteligencia",
     "verPendencias","verLog","verMemoria","verConsulta","fazerLog","fazerMemoria","fazerSql","fazerRelatorio","fazerExcel","ajustesInteligencia"];
   const ajustes=Object.fromEntries(campos.filter(campo=>Object.hasOwn(req.body?.ajustes??{},campo))
     .map(campo=>[campo,req.body.ajustes[campo]]));
@@ -2229,7 +2460,7 @@ app.post("/api/contas/previa-acesso",async (req,res)=>{
   const setor=acesso.papel==="admin"?perfil.setor:setorEfetivo(acesso,perfil.setor,"");
   const setorDaRegra=SETORES_PROCESSOS.includes(acesso.setorManual)||perfil.encontrado?setor:"";
   const soVinculados=limitarProcessos(acesso,setorDaRegra);
-  const permitidas=capacidadesNoEscopo(acesso,soVinculados);
+  const permitidas=capacidadesNoEscopo(acesso,soVinculados,setor);
   res.set("Cache-Control","no-store").json({
     cargo:perfil.cargo??"", equipes:perfil.equipes??[], equipesDisponiveis:perfil.equipesDisponiveis===true,
     encontrado:perfil.encontrado,conflitoEquipes:Boolean(perfil.conflitoEquipes),
@@ -2239,7 +2470,7 @@ app.post("/api/contas/previa-acesso",async (req,res)=>{
     semComissao:recorteDaVisao(acesso.papel==="admin"?"tudo":setor,perfil).semComissao,
     acoesInteligenciaPadrao:acoesPadraoDaInteligencia(acesso,setor),
     acoesInteligencia:acoesDaInteligencia(acesso,setor),
-    capacidades:Object.fromEntries(["verChat","verInteligencia","verPendencias","verLog","verMemoria","verConsulta","fazerLog","fazerMemoria","fazerSql","fazerRelatorio","fazerExcel"].map(campo=>[campo,Boolean(permitidas[campo])])),
+    capacidades:Object.fromEntries(["verChat","verPessoal","verInteligencia","verPendencias","verLog","verMemoria","verConsulta","fazerLog","fazerMemoria","fazerSql","fazerRelatorio","fazerExcel"].map(campo=>[campo,Boolean(permitidas[campo])])),
   });
 });
 
@@ -2248,7 +2479,9 @@ app.delete("/api/contas", (req, res) => {
   if (permissaoDe(email).papel !== "admin") return res.status(403).json({ erro: "Só o administrador gerencia as contas." });
   if (emailDaConta(req.query.email) === email) return res.status(400).json({ erro: "Você não pode remover a própria conta." });
   try {
-    res.json({ contas: apagarConta(req.query.email) });
+    const contas = apagarConta(req.query.email);
+    apagarVinculoGmail(req.query.email);
+    res.json({ contas });
   } catch (erro) {
     res.status(400).json({ erro: mensagemErro(erro) });
   }
@@ -2377,8 +2610,11 @@ function saudacaoDoDia(nome) {
 
 app.post("/api/gmail/resumo", async (req, res) => {
   try {
+    res.set("Cache-Control", "no-store");
     const visao = String(req.body?.visao ?? "");
-    const lido = await resumirGmail(await tokenParaGmail(req), visao, req.body?.processo, Boolean(req.body?.documentos));
+    const resumir = token => resumirGmail(token, visao, req.body?.processo, Boolean(req.body?.documentos), req.body?.busca);
+    const lido = await lerGmailDaConta(req, resumir, resultado => resultado.autorizar);
+    if (lido.autorizar) return res.status(403).json({ erro: lido.texto, code: "gmail_auth_required", oauthDuravel: gmailDuravelConfigurado() });
     let pendencias = "";
     if (lido.processos?.length) {
       try {
@@ -2389,11 +2625,77 @@ app.post("/api/gmail/resumo", async (req, res) => {
     }
     const corpo = [lido.texto, pendencias].filter(Boolean).join("\n\n");
     const texto = req.body?.entrada ? `${saudacaoDoDia(nomeDaSessao(req))}\n\nSeparei o que chegou na caixa e o que ficou parado.\n\n${corpo}` : corpo;
-    res.json({ texto });
+    res.json({ texto, mensagensGmail: lido.mensagensGmail });
   } catch (erro) {
-    res.status(400).json({ erro: mensagemErro(erro) });
+    res.status(erro.status || 400).json({ erro: mensagemErro(erro) });
   }
 });
+
+async function guardarAutorizacaoGmail(req, res, somenteLeitura) {
+  res.set("Cache-Control", "no-store");
+  const origem = origemDaAutorizacaoGmail(req);
+  if (!origem) {
+    return res.status(403).json({ erro: "Autorize o Gmail pela janela do Maicon." });
+  }
+  const email = emailDaSessao(req);
+  if (!email) return res.status(401).json({ erro: "Entre no Maicon para autorizar seu Gmail." });
+  try {
+    await conectarGmailDuravel(email, req.body?.codigo, origem, !somenteLeitura && req.body?.configuracao === true, somenteLeitura);
+    res.json({ ok: true });
+  } catch (erro) {
+    res.status(erro.status || 400).json({ erro: mensagemErro(erro) });
+  }
+}
+
+app.post("/api/gmail/leitura/autorizacao", (req, res) => guardarAutorizacaoGmail(req, res, true));
+app.post("/api/pessoal/gmail/arquivo/autorizacao", (req, res) => guardarAutorizacaoGmail(req, res, false));
+
+app.post("/api/pessoal/gmail/arquivo/previa", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const email = emailDaSessao(req);
+    const previa = await prepararArquivoGmail(email, await acessoGmailDuravel(email) || await tokenParaGmail(req), req.body?.ids);
+    res.json({ previa });
+  } catch (erro) {
+    res.status(erro.status || 502).json({ erro: mensagemErro(erro), code: erro.code, oauthDuravel: gmailDuravelConfigurado() });
+  }
+});
+
+app.post("/api/pessoal/gmail/regra/previa", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    res.json({ previa: prepararRegraGmail(emailDaSessao(req), req.body) });
+  } catch (erro) {
+    res.status(erro.status || 502).json({ erro: mensagemErro(erro) });
+  }
+});
+
+async function confirmarAlteracaoGmail(req, res, executar) {
+  res.set("Cache-Control", "no-store");
+  try {
+    const email = emailDaSessao(req);
+    const duravel = await acessoGmailDuravel(email);
+    const confirmar = token => executar(email, token, req.body?.previa);
+    const faltaPermissao = erro => ["gmail_modify_required", "gmail_settings_required"].includes(erro.code);
+    const resultado = await confirmar(duravel || await tokenParaGmail(req)).catch(async erro => {
+      if (!duravel || !faltaPermissao(erro)) throw erro;
+      const renovado = await acessoGmailDuravel(email, duravel);
+      if (renovado && renovado !== duravel) {
+        try { return await confirmar(renovado); }
+        catch (falha) { if (!faltaPermissao(falha)) throw falha; }
+      }
+      const atual = await tokenParaGmail(req);
+      if (atual && atual !== duravel && atual !== renovado) return confirmar(atual);
+      throw erro;
+    });
+    res.json(resultado);
+  } catch (erro) {
+    res.status(erro.status || 502).json({ erro: mensagemErro(erro), code: erro.code, oauthDuravel: gmailDuravelConfigurado() });
+  }
+}
+
+app.post("/api/pessoal/gmail/arquivo", (req, res) => confirmarAlteracaoGmail(req, res, confirmarArquivoGmail));
+app.post("/api/pessoal/gmail/regra", (req, res) => confirmarAlteracaoGmail(req, res, confirmarRegraGmail));
 
 app.get("/api/followup/emails", async (req, res) => {
   let pool;
@@ -2416,14 +2718,19 @@ app.post("/api/gmail/enviar", async (req, res) => {
     const token = await tokenParaGmail(req);
     const htmlPronto = String(req.body?.html ?? "");
     if (htmlPronto.trim() && String(req.body?.assunto ?? "").trim()) {
+      const cco = String(req.body?.cco ?? "").trim();
       const enviado = await enviarHtmlGmail(token, {
-        para: req.body?.para,
+        para: req.body?.para || (cco ? emailDaSessao(req) : ""),
+        cco,
         assunto: req.body?.assunto,
         html: htmlPronto,
+        texto: req.body?.texto,
         numero: req.body?.numero,
       });
       res.json({
-        texto: `Enviei o e-mail para ${enviado.para.join(", ")}.`,
+        texto: enviado.cco.length
+          ? `Enviei a cotação em Cco para ${enviado.cco.join(", ")}. Uma cópia foi para ${enviado.para.join(", ")}.`
+          : `Enviei o e-mail para ${enviado.para.join(", ")}.`,
         ...enviado,
       });
       return;
@@ -2462,7 +2769,12 @@ app.post("/api/gmail/enviar", async (req, res) => {
 
 app.post("/api/gmail/anexo", async (req, res) => {
   try {
-    const buffer = await baixarAnexoGmail(await tokenParaGmail(req), req.body?.mensagem, req.body?.anexo);
+    const consultar = async token => {
+      try { return { buffer: await baixarAnexoGmail(token, req.body?.mensagem, req.body?.anexo) }; }
+      catch (erro) { if (erro.code === "gmail_auth_required") return { erro }; throw erro; }
+    };
+    const { buffer, erro } = await lerGmailDaConta(req, consultar, resultado => Boolean(resultado.erro));
+    if (erro) throw erro;
     const nome = String(req.body?.nome || "documento").replace(/[\r\n"]/g, "").replace(/[\\/:*?<>|]/g, "-").slice(0, 160) || "documento";
     const ascii = nome.replace(/[^\x20-\x7E]/g, "_");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -2470,7 +2782,7 @@ app.post("/api/gmail/anexo", async (req, res) => {
     res.setHeader("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(nome)}`);
     res.send(buffer);
   } catch (erro) {
-    res.status(400).json({ erro: mensagemErro(erro) });
+    res.status(erro.status || 400).json({ erro: mensagemErro(erro) });
   }
 });
 
@@ -2488,8 +2800,13 @@ app.post("/api/favoritos", async (req, res) => {
   try {
     const pool=await conectar();
     const escopo=await contextoDosProcessos(pool,req.conta);
-    if (escopo.soVinculados) await processoAutorizado(pool,req.body?.processo,escopo);
-    salvarFavorito(emailDaSessao(req),req.body?.processo);
+    const numero = String(req.body?.processo ?? "").trim().toUpperCase();
+    if (escopo.soVinculados) await processoAutorizado(pool,numero,escopo);
+    const { recordset: [referencia] } = await pool.request().input("numero",sql.VarChar(30),numero).query(`
+      SELECT MAX(A.IdAcompanhamento) AS ultimo
+      FROM mov_Logistica_House H JOIN mov_Acompanhamento A ON A.IdProjeto_Atividade=H.IdProjeto_Atividade
+      WHERE H.Numero_Processo=@numero`);
+    salvarFavorito(emailDaSessao(req),numero,referencia?.ultimo ?? 0);
     res.json({favoritos:await favoritosDaCarteira(pool,emailDaSessao(req),escopo.soVinculados?escopo:null)});
   } catch (erro) {
     res.status(erro instanceof FalhaPonte?erro.status:400).json({ erro: mensagemErro(erro) });
@@ -2656,9 +2973,6 @@ function mensagemErro(erro) {
   if (/high demand|try again later|overloaded/i.test(texto)) {
     return "O modelo está sobrecarregado agora. Tente de novo em alguns segundos.";
   }
-  if (/usage limit|monthly usage/i.test(texto)) {
-    return "A cota mensal do Ollama desta chave acabou. Em Configurações, use outra chave, ou aguarde a renovação.";
-  }
   return texto;
 }
 
@@ -2671,11 +2985,18 @@ const server = app.listen(porta, "0.0.0.0", () => {
   console.log(`Administradores: ${emailsAdmin().length}`);
   console.log(`SQL somente leitura: MAICON IA no banco principal; bot em ${poolHeadcargo === poolPrincipal ? "produção" : "homologação"}`);
   const provedorIa = filaDeChaves([])[0]?.provedor;
-  console.log(`Modelo do chat: ${provedorIa === "openai" ? MODELO_OPENAI : provedorIa ? MODELO_OPENROUTER : "não configurado"}`);
+  console.log(`Modelo do chat: ${provedorIa === "openai" ? MODELO_OPENAI : "não configurado"}`);
   console.log(`API de log em http://localhost:${porta}`);
   for (const ip of ips) console.log(`API na rede em http://${ip}:${porta}`);
   startAppSessionBridge();
   startAppSettingsBridge();
+  iniciarMonitorCatalogo(conectar, etapa => registrarEtapaAgente("catalogo", "Catálogo HeadCargo", etapa));
+  const rodarRotinasPessoais = () => void atualizarRotinasPessoais(
+    async email => await acessoGmailDuravel(email).catch(() => "") || tokenGoogleDaSessao(email),
+    email => permissaoDe(email).verPessoal,
+  ).catch(erro => console.warn("Falha ao atualizar as rotinas pessoais:", erro?.code || erro?.name || "erro"));
+  rodarRotinasPessoais();
+  setInterval(rodarRotinasPessoais, 60_000).unref();
   void aquecerAtalhos();
   setInterval(() => void aquecerAtalhos(), 2 * 60 * 1000);
 });

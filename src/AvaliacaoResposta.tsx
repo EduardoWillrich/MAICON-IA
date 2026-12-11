@@ -3,12 +3,13 @@ import { IconeAcaoResposta } from "./IconeAcaoResposta";
 
 type Props = { pergunta: string; resposta: string; visao: string };
 
-function enviar(dados: Props & { nota: 1 | -1; comentario?: string }) {
-  return fetch("/api/avaliacao", {
+async function enviar(dados: Props & { nota: 1 | -1; comentario?: string }) {
+  const resposta = await fetch("/api/avaliacao", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(dados),
-  }).catch(() => {});
+  });
+  if (!resposta.ok) throw new Error("Não foi possível salvar a avaliação.");
 }
 
 export const AvaliacaoResposta = memo(function AvaliacaoResposta({ pergunta, resposta, visao }: Props) {
@@ -16,6 +17,21 @@ export const AvaliacaoResposta = memo(function AvaliacaoResposta({ pergunta, res
   const [aberta, setAberta] = useState(false);
   const [comentario, setComentario] = useState("");
   const [enviado, setEnviado] = useState(false);
+  const [enviando, setEnviando] = useState(false);
+  const [erro, setErro] = useState(false);
+
+  async function salvar(valor: 1 | -1) {
+    setEnviando(true);
+    setErro(false);
+    try {
+      await enviar({ pergunta, resposta, visao, nota: valor, ...(valor === -1 ? { comentario } : {}) });
+      setEnviado(true);
+    } catch {
+      setErro(true);
+    } finally {
+      setEnviando(false);
+    }
+  }
 
   if (!pergunta.trim()) return null;
   if (enviado) return <span className="chat-avaliacao-ok" role="status">Avaliação enviada</span>;
@@ -28,11 +44,11 @@ export const AvaliacaoResposta = memo(function AvaliacaoResposta({ pergunta, res
         title="Resposta boa"
         aria-label="Resposta boa"
         aria-pressed={nota === 1}
+        disabled={enviando}
         onClick={() => {
           setNota(1);
           setAberta(false);
-          void enviar({ pergunta, resposta, visao, nota: 1 });
-          setEnviado(true);
+          void salvar(1);
         }}
       >
         <IconeAcaoResposta nome="positivo" />
@@ -43,6 +59,7 @@ export const AvaliacaoResposta = memo(function AvaliacaoResposta({ pergunta, res
         title="Resposta errada"
         aria-label="Resposta errada"
         aria-pressed={nota === -1}
+        disabled={enviando}
         onClick={() => {
           setNota(-1);
           setAberta(true);
@@ -55,8 +72,7 @@ export const AvaliacaoResposta = memo(function AvaliacaoResposta({ pergunta, res
           className="chat-avaliacao-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void enviar({ pergunta, resposta, visao, nota: -1, comentario });
-            setEnviado(true);
+            void salvar(-1);
           }}
         >
           <input
@@ -65,10 +81,12 @@ export const AvaliacaoResposta = memo(function AvaliacaoResposta({ pergunta, res
             onChange={(e) => setComentario(e.target.value)}
             placeholder="O que estava errado? Ex.: era o consignatário, não o cliente"
             maxLength={400}
+            disabled={enviando}
           />
-          <button type="submit">Enviar</button>
+          <button type="submit" disabled={enviando}>Enviar</button>
         </form>
       ) : null}
+      {erro && <span role="alert">Não foi possível salvar a avaliação. Tente novamente.</span>}
     </span>
   );
 });

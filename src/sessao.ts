@@ -148,6 +148,10 @@ export function tokenGmailExpira() {
   return Number(lerChave(CHAVE_GMAIL_EXPIRA) || 0);
 }
 
+export function lerTokenGmailValido() {
+  return tokenGmailExpira() > Date.now() ? lerTokenGmail() : "";
+}
+
 /** Lê o payload do JWT do Google só para mostrar nome e e-mail na sessão. */
 export function perfilDoToken(token: string): UsuarioGoogle {
   const parte = token.split(".")[1];

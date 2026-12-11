@@ -432,6 +432,7 @@ function ProcessosAcompanhados({
   const painelId = useId();
   const tituloId = useId();
   const [aberto, setAberto] = useState(false);
+  const [permissaoAvisos, setPermissaoAvisos] = useState(() => typeof Notification === "undefined" ? "indisponivel" : Notification.permission);
   const base = useRef<HTMLDivElement>(null);
   const gatilho = useRef<HTMLButtonElement>(null);
 
@@ -465,9 +466,13 @@ function ProcessosAcompanhados({
           <header className="pa-header">
             <h3 className="pa-title" id={tituloId}>{titulo}</h3>
             {bloco.itens.length > 0 && (
-              <button type="button" className="pa-btn-chat" onClick={() => onPerguntar(perguntaDeTodos(bloco.itens))}>
-                Levar ao chat
-              </button>
+              <div className="pa-acoes">
+                {permissaoAvisos === "default" && <button type="button" className="pa-btn-chat"
+                  onClick={() => void Notification.requestPermission().then(setPermissaoAvisos).catch(() => {})}>Ativar notificações</button>}
+                <button type="button" className="pa-btn-chat" onClick={() => onPerguntar(perguntaDeTodos(bloco.itens))}>
+                  Levar ao chat
+                </button>
+              </div>
             )}
           </header>
           <MarcarProcesso api={api} onMarcado={onMarcado} />

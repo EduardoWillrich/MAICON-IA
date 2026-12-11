@@ -103,6 +103,13 @@
 .ma-int-filtros label{display:grid;gap:3px}
 .ma-int-filtros input,.ma-int-filtros select{box-sizing:border-box;max-width:100%;border:1px solid var(--line);border-radius:6px;background:var(--input);color:var(--text);padding:4px 7px;font:inherit}
 .ma-int-caixa textarea{min-width:0;field-sizing:content}
+.ma-int-rota-form{display:flex;flex:1;flex-wrap:wrap;align-items:end;gap:8px 12px;min-width:0}
+.ma-int-rota-form label{display:grid;flex:1 1 155px;gap:4px;min-width:0;color:var(--muted);font-size:12px}
+.ma-int-rota-form input{min-width:0;height:38px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--input);color:var(--text);font:inherit;font-size:14px}
+.ma-int-rota-form button{min-height:38px;white-space:nowrap}
+.ma-int-destinatarios{align-items:center}
+.ma-int-cotar{padding:5px 10px;border:1px solid var(--line);border-radius:7px;background:var(--input);color:var(--text);font:inherit;font-size:.78rem;font-weight:600;cursor:pointer;white-space:nowrap}
+.ma-int-cotar:is(:hover,:focus-visible){border-color:#c8695d}
 .ma-int-bloco{
   --tabela-fundo:light-dark(#fff,#19191f);
   --tabela-cabecalho:light-dark(#f7f5f7,#25232a);

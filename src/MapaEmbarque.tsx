@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type PointerEvent } from "react";
 import { caminhosDosModais, IconeTransporte } from "./IconeTransporte";
 import { consultaInteligencia } from "./consultaInteligencia";
+import { AcoesCotacaoMaritima } from "./CotacaoMaritima";
+import type { ArmadorParaCotacao, PedidoCotacaoMaritima, RotaMaritima } from "./modeloCotacaoMaritima";
 import "./estilos/mapa-embarque.css";
 
 type Coordenadas = [number,number];
@@ -24,6 +26,7 @@ export type MapaEmbarqueDados = {
   ultimo:Evento | null; eventos?:Evento[]; eventosTracking?:EventoTracking[]; posicao?:EventoTracking|null;
   historico?:Revisao[]; historicoLimitado?:boolean;
   ais?:AisNavio|null;
+  armadoresPorRota?:boolean;
 };
 export type MarcadorCarteira = {processo:string;local:Local|null;estado:keyof typeof estadosCarteira;
   cliente?:string;transportadora?:string;modal:number;eta?:string;data?:string;tipo?:string;
@@ -290,8 +293,61 @@ function PontosCarteira({grupos,largura,altura,claro,aoSelecionar}:{
   </>;
 }
 
-export function MapaEmbarque({dados=mapaVazio,carteira,aoSelecionarPonto}:{dados?:MapaEmbarqueDados;carteira?:MarcadorCarteira[];
-  aoSelecionarPonto?:(grupo:MarcadorCarteira[])=>void}) {
+type ArmadoresDoTrecho = {
+  rota?:RotaMaritima; resposta?:string; nota?:string; destinatarios?:string[]; periodo?:{de:string;ate:string};
+  armadores?:ArmadorParaCotacao[];
+  linhas?:{Armador:string;Movimentações:number;"Último desembarque"?:string;"E-mails de cotação":string}[];
+};
+
+function CotacaoDoTrecho({processo,trecho,aoCotar}:{processo:string;trecho:Trecho;aoCotar?:(pedido:PedidoCotacaoMaritima)=>void}) {
+  const [aberta,setAberta]=useState(false);
+  const [dados,setDados]=useState<ArmadoresDoTrecho>();
+  const [erro,setErro]=useState("");
+  const [tentativa,setTentativa]=useState(0);
+  const idTrecho=trecho.id;
+  const rota=dados?.rota;
+
+  useEffect(()=>{
+    if (!aberta || dados) return;
+    const controle=new AbortController();
+    setErro("");
+    void consultaInteligencia<ArmadoresDoTrecho>({acao:"armadores_rota",numero:processo,trecho:idTrecho},{sinal:controle.signal})
+      .then(resultado=>{if(!controle.signal.aborted)setDados(resultado);})
+      .catch(falha=>{if(!controle.signal.aborted)setErro(falha instanceof Error?falha.message:"Não foi possível consultar os armadores deste trecho.");});
+    return ()=>controle.abort();
+  },[aberta,dados,idTrecho,processo,tentativa]);
+
+  return <details className="ma-mapa-painel ma-mapa-cotacao" onToggle={evento=>setAberta(evento.currentTarget.open)}>
+    <summary>Armadores para cotação</summary>
+    {aberta&&<div className="ma-mapa-cotacao-conteudo">
+      <strong>{dados?.rota ? `${dados.rota.origem} → ${dados.rota.destino}` : `${trecho.origem.nome} → ${trecho.destino.nome}`}</strong>
+      {erro ? <div className="ma-int-consultas">
+        <span role="alert">{erro}</span><button type="button" onClick={()=>setTentativa(valor=>valor+1)}>Tentar novamente</button>
+      </div> : !dados ? <span role="status">Buscando armadores no HeadCargo…</span> : <>
+        {dados.resposta&&<span>{dados.resposta}</span>}
+        {dados.periodo&&<small>{dataBrasil(dados.periodo.de)} a {dataBrasil(dados.periodo.ate)}</small>}
+        {!!dados.linhas?.length&&<ul className="ma-mapa-cotacao-armadores" aria-label="Armadores do trecho">
+          {dados.linhas.map((item,indice)=>{
+            const armador=dados.armadores?.[indice];
+            return <li key={`${item.Armador}-${indice}`}>
+              <div className="ma-mapa-cotacao-linha"><strong>{item.Armador}</strong>
+                {aoCotar&&rota&&armador&&<button type="button" className="ma-int-cotar" aria-label={`Cotar com ${armador.nome}`}
+                  onClick={()=>aoCotar({rota,armador})}>Cotar</button>}
+              </div>
+              <small>{item.Movimentações} {item.Movimentações===1?"movimentação":"movimentações"}{item["Último desembarque"]&&` · Último desembarque em ${dataBrasil(item["Último desembarque"])}`}</small>
+              <span>{item["E-mails de cotação"]}</span>
+            </li>;
+          })}
+        </ul>}
+        {(!aoCotar||!rota||!dados.armadores?.length)&&dados.destinatarios&&<AcoesCotacaoMaritima destinatarios={dados.destinatarios} rota={rota}/>}
+        {dados.nota&&<small>{dados.nota}</small>}
+      </>}
+    </div>}
+  </details>;
+}
+
+export function MapaEmbarque({dados=mapaVazio,carteira,aoSelecionarPonto,aoCotar}:{dados?:MapaEmbarqueDados;carteira?:MarcadorCarteira[];
+  aoSelecionarPonto?:(grupo:MarcadorCarteira[])=>void;aoCotar?:(pedido:PedidoCotacaoMaritima)=>void}) {
   const {trechos,ultimo,emTransito,posicao} = dados;
   const [ais,setAis]=useState(dados.ais);
   const [visivel,setVisivel]=useState(false);
@@ -724,6 +780,8 @@ export function MapaEmbarque({dados=mapaVazio,carteira,aoSelecionarPonto}:{dados
       {comparar&&<span role="status">{consultaAtual?.erro??(!consultaAtual?"Buscando embarques…":
         comparadas.length===0?"Nenhuma outra rota disponível para este destino.":`${comparadas.length} ${comparadas.length===1?"rota exibida":"rotas exibidas"}${consultaAtual.dados?.limitado?" · resultados recentes":""}`)}</span>}
     </div>}
+    {!carteira&&dados.armadoresPorRota&&modalAtual===2&&trechoAtivo&&
+      <CotacaoDoTrecho key={`${dados.processo}:${trechoAtual.id}`} processo={dados.processo} trecho={trechoAtual} aoCotar={aoCotar}/>}
     <div className="ma-mapa-quadro">
       <canvas ref={canvas} className={arrastando?"ma-arrastando":indicada?"ma-rota-indicada":undefined} tabIndex={0}
         aria-label={`${carteira?"Mapa dos últimos eventos da carteira":"Mapa dos trechos registrados"}. Use as setas para mover e mais ou menos para ajustar o zoom.`}

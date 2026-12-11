@@ -56,6 +56,21 @@ test("a resposta seguinte com o nome do cliente monta a ficha", () => {
   assert.deepEqual(pedido, { cliente: "ATL CARGO FREIGHT SOLUTIONS" });
 });
 
+test("a ficha com critério sem proposta continua sendo ficha ao receber apenas o nome", () => {
+  const mensagens = [
+    { role: "user", content: "Monte a ficha do cliente, incluindo os processos sem proposta." },
+    { role: "assistant", content: "Qual cliente você quer na ficha?" },
+    { role: "user", content: "Master agro" },
+  ];
+  assert.deepEqual(pedidoFichaCliente(mensagens), { cliente: "Master agro" });
+  assert.equal(pedidoFichaCliente([...mensagens.slice(0, -1), { role: "user", content: "Gere uma proposta comercial para Master agro" }]), null);
+  assert.equal(pedidoFichaCliente([
+    { role: "user", content: "Monte uma proposta comercial." },
+    { role: "assistant", content: "Para qual cliente?" },
+    { role: "user", content: "Master agro" },
+  ]), null);
+});
+
 test("relacionamento de ouro, prata e bronze pede os cartões", () => {
   assert.deepEqual(pedidoRelacionamento("Qual o relacionamento dos clientes ouro, prata e bronze?"), {
     niveis: ["ouro", "prata", "bronze"],

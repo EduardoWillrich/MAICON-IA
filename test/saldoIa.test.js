@@ -8,7 +8,7 @@ test("o restante nunca fica negativo", () => {
   assert.equal(restante(1600, 1500), 0);
 });
 
-test("o dia da cota do Google começa à meia-noite da Califórnia", () => {
+test("o dia do consumo começa à meia-noite da Califórnia", () => {
   const inicio = inicioDoDiaPacifico(new Date("2026-11-03T15:00:00Z"));
   const local = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/Los_Angeles",

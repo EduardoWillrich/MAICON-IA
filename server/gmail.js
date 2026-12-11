@@ -97,7 +97,7 @@ function anexosDaMensagem(mensagem) {
   return lista.slice(0, 8);
 }
 
-function corpoDoEmail(mensagem) {
+export function corpoDoEmail(mensagem, limite = 1200) {
   const partes = partesDe(mensagem.payload);
   const plano = partes.find((parte) => parte.tipo === "text/plain" && parte.texto.trim());
   const html = partes.find((parte) => parte.tipo === "text/html" && parte.texto.trim());
@@ -113,7 +113,7 @@ function corpoDoEmail(mensagem) {
   for (const linha of linhas) {
     if (unico.at(-1) !== linha) unico.push(linha);
   }
-  return semLinks(unico.join("\n")).slice(0, 1200);
+  return semLinks(unico.join("\n")).slice(0, limite);
 }
 
 function trechoLimpo(snippet) {
@@ -135,17 +135,17 @@ async function lerCaixa(acesso, consulta, limite) {
     const corpo = info.ok ? await info.json().catch(() => ({})) : {};
     const escopos = String(corpo?.scope ?? "");
     if (!info.ok || !escopos) {
-      return { erro: "A sessão do Gmail expirou.", expirado: true };
+      return { erro: "O acesso ao Gmail expirou.", autorizar: true };
     }
-    if (!escopos.includes("gmail.readonly")) {
-      return { erro: "O login atual não inclui a leitura do Gmail. Saia e entre de novo. Na tela do Google, marque o acesso aos e-mails." };
+    if (!/gmail\.(?:readonly|modify)(?:\s|$)/.test(escopos)) {
+      return { erro: "A conta conectada ainda precisa autorizar a leitura do Gmail.", autorizar: true };
     }
     if (/has not been used|is disabled|accessNotConfigured/i.test(motivo)) {
       return { erro: "A conta autorizou o Gmail, mas a API do Gmail está desligada no projeto do Google Cloud. Ative a Gmail API nesse projeto e tente outra vez." };
     }
     const texto = motivo
       ? `O Google recusou a leitura da caixa de entrada: ${motivo}`
-      : "O Google recusou a leitura da caixa de entrada. Saia e entre de novo, marcando o acesso aos e-mails.";
+      : "O Google recusou a leitura da caixa de entrada.";
     return { erro: texto };
   }
   if (!lista.ok) throw new Error(dados?.error?.message || "Falha ao ler o Gmail.");
@@ -164,6 +164,7 @@ async function lerCaixa(acesso, consulta, limite) {
     const trecho = corpoDoEmail(mensagem) || trechoLimpo(mensagem.snippet);
     mensagens.push({
       id: String(item.id),
+      naCaixa: mensagem.labelIds?.includes("INBOX") === true,
       de: remetente(deBruto),
       email: (deBruto.match(/<([^>]+)>/)?.[1] || deBruto).trim().toLowerCase(),
       resposta: (cabeca(mensagem, "reply-to").match(/<([^>]+)>/)?.[1] || cabeca(mensagem, "reply-to")).trim().toLowerCase(),
@@ -179,6 +180,42 @@ async function lerCaixa(acesso, consulta, limite) {
     });
   }
   return { mensagens };
+}
+
+export function montarAvisoGmail(mensagem) {
+  const id = String(mensagem?.id ?? "");
+  if (!/^[A-Za-z0-9_-]{8,}$/.test(id)) return null;
+  const nome = remetente(cabeca(mensagem, "from")).split(" · ")[0].slice(0, 80);
+  return {
+    id,
+    de: nome || "Alguém",
+    assunto: (cabeca(mensagem, "subject") || "(sem assunto)").slice(0, 140),
+    quando: Number(mensagem.internalDate) || 0,
+  };
+}
+
+export async function novosDaCaixa(token) {
+  const acesso = String(token ?? "").trim();
+  if (!acesso) return { autorizado: false, emails: [] };
+  const lista = await fetch(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10&q=" + encodeURIComponent("in:inbox newer_than:2d"),
+    { headers: { Authorization: `Bearer ${acesso}` } },
+  );
+  const dados = await lista.json().catch(() => ({}));
+  if (lista.status === 401 || lista.status === 403) return { autorizado: false, expirado: true, emails: [] };
+  if (!lista.ok) return { autorizado: true, emails: [] };
+  const ids = Array.isArray(dados.messages) ? dados.messages.slice(0, 10) : [];
+  const emails = [];
+  for (const item of ids) {
+    const resp = await fetch(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`,
+      { headers: { Authorization: `Bearer ${acesso}` } },
+    );
+    const mensagem = await resp.json().catch(() => null);
+    const aviso = resp.ok ? montarAvisoGmail(mensagem) : null;
+    if (aviso) emails.push(aviso);
+  }
+  return { autorizado: true, emails };
 }
 
 export async function mensagensDaConsulta(token, consulta, limite = 4) {
@@ -199,12 +236,13 @@ function numerosDeProcesso(mensagens) {
   return [...achados].slice(0, 12);
 }
 
-export async function resumirGmail(token, visao = "", processo = "", documentos = false) {
+export async function resumirGmail(token, visao = "", processo = "", documentos = false, busca = "") {
   const acesso = String(token ?? "").trim();
   const numero = String(processo ?? "").trim().toUpperCase();
   if (!acesso) {
     return {
-      texto: "A leitura do Gmail ainda não foi autorizada. Saia e entre de novo com o Google para permitir o resumo dos e-mails.",
+      texto: "A conta conectada ainda precisa autorizar a leitura do Gmail.",
+      autorizar: true,
       processos: [],
     };
   }
@@ -214,7 +252,7 @@ export async function resumirGmail(token, visao = "", processo = "", documentos 
     }
     const consulta = documentos ? `${numero} has:attachment newer_than:365d` : `in:inbox ${numero} newer_than:365d`;
     const caixa = await lerCaixa(acesso, consulta, 8);
-    if (caixa.erro) return { texto: caixa.erro, processos: [numero] };
+    if (caixa.erro) return { texto: caixa.erro, processos: [], autorizar: caixa.autorizar };
     const mensagens = documentos ? caixa.mensagens.filter((item) => item.anexos.length) : caixa.mensagens;
     const vazio = documentos
       ? `Nenhum documento anexo dos últimos 12 meses cita ${numero}.`
@@ -224,10 +262,18 @@ export async function resumirGmail(token, visao = "", processo = "", documentos 
     return {
       texto: `${intro}${bloco(titulo, mensagens, vazio)}`,
       processos: [numero],
+      mensagensGmail: referenciasDaCaixa(mensagens),
     };
   }
+  const pesquisa = typeof busca === "string" ? busca.trim() : "";
+  if (pesquisa) {
+    if (pesquisa.length > 240 || /[\x00-\x1f]/.test(pesquisa)) return { texto: "Reduza a pesquisa a até 240 caracteres.", processos: [] };
+    const caixa = await lerCaixa(acesso, pesquisa, 10);
+    if (caixa.erro) return { texto: caixa.erro, processos: [], autorizar: caixa.autorizar };
+    return { texto: bloco("Resultados no Gmail", caixa.mensagens, "Nenhuma mensagem encontrada."), processos: [], mensagensGmail: referenciasDaCaixa(caixa.mensagens, true) };
+  }
   const recentes = await lerCaixa(acesso, "in:inbox newer_than:7d", 10);
-  if (recentes.erro) return { texto: recentes.erro, processos: [] };
+  if (recentes.erro) return { texto: recentes.erro, processos: [], autorizar: recentes.autorizar };
   const parados = await lerCaixa(acesso, "in:inbox older_than:2d newer_than:21d", 8);
   const paradas = parados.erro ? [] : parados.mensagens;
   const clientes = recentes.mensagens.filter((item) => item.email && !/conline/i.test(item.email));
@@ -242,7 +288,13 @@ export async function resumirGmail(token, visao = "", processo = "", documentos 
         ]
           .filter(Boolean)
           .join("\n\n");
-  return { texto, processos };
+  return { texto, processos, mensagensGmail: referenciasDaCaixa([...recentes.mensagens, ...paradas]) };
+}
+
+function referenciasDaCaixa(mensagens, incluirArquivadas = false) {
+  return [...new Map(mensagens.filter(item => incluirArquivadas || item.naCaixa).map(item => [item.id, {
+    id: item.id, assunto: item.assunto.slice(0, 160), de: item.de.slice(0, 100),
+  }])).values()];
 }
 
 async function estimarCaixa(acesso, consulta) {
@@ -324,6 +376,7 @@ function processoDoEmail(item) {
 
 function cartao(item) {
   const dados = {
+    id: item.id,
     assunto: item.assunto,
     de: item.de,
     data: item.data,
@@ -345,7 +398,7 @@ export async function baixarAnexoGmail(token, mensagem, anexo) {
   const acesso = String(token ?? "").trim();
   const idMensagem = String(mensagem ?? "").trim();
   const idAnexo = String(anexo ?? "").trim();
-  if (!acesso) throw new Error("A leitura do Gmail ainda não foi autorizada.");
+  if (!acesso) throw Object.assign(new Error("A leitura do Gmail ainda não foi autorizada."), { status: 403, code: "gmail_auth_required" });
   if (!/^[A-Za-z0-9_-]{8,}$/.test(idMensagem) || !/^[A-Za-z0-9_-]{8,}$/.test(idAnexo)) {
     throw new Error("Anexo inválido.");
   }
@@ -354,7 +407,7 @@ export async function baixarAnexoGmail(token, mensagem, anexo) {
     { headers: { Authorization: `Bearer ${acesso}` } },
   );
   const dados = await resp.json().catch(() => ({}));
-  if (resp.status === 401 || resp.status === 403) throw new Error("A sessão do Gmail expirou.");
+  if (resp.status === 401 || resp.status === 403) throw Object.assign(new Error("A sessão do Gmail expirou."), { status: 403, code: "gmail_auth_required" });
   if (!resp.ok) throw new Error(dados?.error?.message || "Não consegui baixar o documento.");
   const bruto = String(dados.data || "").replace(/-/g, "+").replace(/_/g, "/");
   const buffer = Buffer.from(bruto, "base64");
